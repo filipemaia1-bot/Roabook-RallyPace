@@ -41,6 +41,7 @@ h2{font:700 20px/1.2 var(--cond);margin:22px 0 8px}p{margin:6px 0 10px}.m{color:
 .bar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:6;justify-content:center}.bar button{flex:1;max-width:360px}
 .toast.up{bottom:auto;top:calc(8px + env(safe-area-inset-top))}
 .crp{flex:1;min-height:0;padding:0!important;position:relative;justify-content:center;align-items:center;touch-action:none;overflow:hidden}.crp img{max-width:100%;max-height:100%;user-select:none;pointer-events:none}.crp i{position:absolute;border:3px solid var(--yel);box-shadow:0 0 0 999px #0007;pointer-events:none}
+.palw{height:88vh}.palw .row{position:sticky;top:-16px;background:#fff;padding:8px 0;z-index:1}.palw h3{font:700 17px var(--cond);margin:16px 0 6px}.pal button{overflow-wrap:anywhere}
 /* folha A4 */
 .shw{overflow:hidden;margin:0 0 14px;box-shadow:0 1px 6px #0003}
 .sheet{width:210mm;height:296mm;background:#fff;color:#000;padding:9mm 10mm 6mm;font-family:var(--cond);transform-origin:0 0;position:relative;overflow:hidden}
@@ -393,7 +394,10 @@ function detours(pts, dist) {
       let road = true; for (let q = 0; q <= c && road; q += 7) road = dist({ lat: A.lat + (B.lat - A.lat) * q / c, lon: A.lon + (B.lon - A.lon) * q / c }) < 5.5;
       if (road && (!best || Math.abs(mx) > Math.abs(best.mx) + .7)) best = { d0, d1: d0 + len, mx, dm };
     }
-    if (best) { let t = best.d0; const h = bearing(A, at(pts, best.d1)); while (t < best.dm && Math.abs(norm(bearing(at(pts, t - 3), at(pts, t + 7)) - h)) < 20) t += 2; out.push({ d: t, d1: best.d1, side: Math.sign(best.mx) }); d0 = best.d1; }
+    if (best) { let t = best.d0; const h = bearing(A, at(pts, best.d1)); while (t < best.dm && Math.abs(norm(bearing(at(pts, t - 3), at(pts, t + 7)) - h)) < 20) t += 2; const E = at(pts, best.d1), side = Math.sign(best.mx), H = q => side * norm(bearing(at(pts, q - 5), at(pts, q + 5)) - h);
+      let e = best.dm; while (e < best.d1 && Math.abs(lat(A, E, at(pts, e))) > 2) e += 2;
+      let aOut = 0, aIn = 0; for (let q = t; q <= best.dm; q += 2) aOut = Math.max(aOut, H(q)); for (let q = best.dm; q <= e; q += 2) aIn = Math.max(aIn, -H(q));
+      out.push({ d: t, d1: Math.max(e, t + 14), side, aOut: Math.max(30, Math.min(110, aOut)), aIn: Math.max(30, Math.min(110, aIn)), extra: Math.max(0, Math.round(best.d1 - best.d0 - hav(A, E))) }); d0 = best.d1; }
   }
   return out;
 }
@@ -410,8 +414,11 @@ function safetyNet(figs, pts, g, zones = []) {
   const dist = p => { let m = 1e9; const kx = 111195 * Math.cos(p.lat * RAD), ky = 111195; for (const [a, b] of seg) { const ax = (a.lon - p.lon) * kx, ay = (a.lat - p.lat) * ky, dx = (b.lon - a.lon) * kx, dy = (b.lat - a.lat) * ky, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0; m = Math.min(m, Math.hypot(ax + dx * t, ay + dy * t)); } return m; }, far = p => dist(p) >= 14;
   detours(pts, dist).forEach(t => {
     if (inZone(t.d) || inZone(t.d1) || figs.some(f => f.level === 'must' && f.d > t.d - 20 && f.d < t.d1 + 10)) return;
-    const f = mk('cross', t.d, 0, []); f.detour = t.side; f.level = 'must'; f.why = 'Saíste da estrada e voltaste a entrar'; f.dEnd = t.d1;
-    for (let i = figs.length - 1; i >= 0; i--) { const o = figs[i]; if (o.kind !== 'mark' && o.d > t.d - 18 && o.d < t.d1 + 5) { o.roads.forEach(q => { if (Math.abs(q.a) > 25 && Math.sign(q.a) !== t.side) f.roads.push(q); }); figs.splice(i, 1); } }
+    /* duas figuras: a que sai e a que volta a entrar */
+    const f = mk('cross', t.d, t.side * t.aOut, [{ rel: 0, dirt: false, sure: true, label: '' }]), b = mk('cross', t.d1, t.side * t.aIn, [{ rel: norm(180 + t.side * t.aIn), dirt: false, sure: true, label: '' }]);
+    f.level = b.level = 'must'; f.why = 'Sais da estrada'; b.why = 'Voltas a entrar na estrada'; f.dEnd = t.d1; b.extra = t.extra;
+    for (let i = figs.length - 1; i >= 0; i--) { const o = figs[i]; if (o.kind !== 'mark' && o.d > t.d - 18 && o.d < t.d1 + 5) { o.roads.forEach(q => { if (Math.abs(q.a) > 25 && Math.sign(q.a) !== t.side) { delete q.p; f.roads.push(q); } }); figs.splice(i, 1); } }
+    figs.push(b);
     figs.push(f);
   });
   let s0 = null;
@@ -489,7 +496,8 @@ const SYM = {
   pylon: ['Alta tensão', () => L('M-9,19L-2,-19H2L9,19M-14,-8H14M-11,1H11M-7,9L7,1M7,9L-7,1M-5,-1L4,-8M5,-1L-4,-8', 1.6)],
   tank: ['Depósito', () => F('M-15,-8V11C-15,17 15,17 15,11V-8Z', '#bbb', 'stroke="#111" stroke-width="1.8"') + '<ellipse cy="-8" rx="15" ry="5" fill="#ddd" stroke="#111" stroke-width="1.8"/>'],
   fuel: ['Bombas', () => F('M-14,-17H5V17H-14Z') + F('M-10,-12H1V-3H-10Z', '#fff') + L('M5,2H9V11A3.5,3.5 0 0 0 16,11V-6L10,-12', 2.6)],
-  bus: ['Autocarro', () => F('M-17,-13H17V11H-17Z', '#1f5fbf') + F('M-13,-9H-3V0H-13ZM0,-9H13V0H0Z', '#fff') + '<circle cx="-9" cy="12" r="4"/><circle cx="9" cy="12" r="4"/>'],
+  bus: ['Paragem autoc.', () => L('M0,12V21', 2.4) + F('M-14,-20H14V12H-14Z', '#1140c8', 'stroke="#111" stroke-width="1"') + F('M-10,-15H10V7H-10Z', '#fff') + F('M-8,-9H8V3H-8Z') + F('M-6.5,-7.5H-1V-3H-6.5ZM1,-7.5H6.5V-3H1Z', '#fff') + '<circle cx="-4.5" cy="4" r="2"/><circle cx="4.5" cy="4" r="2"/>'],
+  mirror: ['Espelho', () => L('M0,4V21', 2.4) + '<circle cy="-6" r="12" fill="#dfe8ee" stroke="#d41f1f" stroke-width="3"/>' + L('M-5,-3L3,-11M0,-1L6,-7', 1.6, '#fff')],
   well: ['Fonte / tanque', () => F('M-16,2H16V16H-16Z', '#ddd', 'stroke="#111" stroke-width="1.8"') + L('M-6,2V-14H4V-9M4,-5V0', 2.2) + L('M-12,6q3,-3 6,0t6,0t6,0t6,0', 1.5, '#2b6cb0')],
   board: ['Painel', t => F('M-19,-14H19V6H-19Z', '#fff', 'stroke="#111" stroke-width="2"') + L('M-12,6V18M12,6V18', 2.2) + T(0, -1, 9, t || 'PAINEL'), 'PAINEL'],
   barrier: ['Rail', () => L('M-19,-4H19M-19,2H19', 2.4, '#777') + L('M-13,-7V14M0,-7V14M13,-7V14', 2.4)],
@@ -505,6 +513,105 @@ const SYM = {
   wX: ['Cruzamento', () => warn(F('M-3,11V2H-9V-2H-3V-10H3V-2H9V2H3V11Z'))],
   wA: ['Animais', () => warn(F('M-11,-1L-8,-4H5L9,-8L12,-4L9,-2L7,2V11H4V4H-4V11H-7V3Z'))],
   water: ['Água', () => L('M-19,-7q5,-6 9.5,0t9.5,0t9.5,0t9.5,0M-19,1q5,-6 9.5,0t9.5,0t9.5,0t9.5,0M-19,9q5,-6 9.5,0t9.5,0t9.5,0t9.5,0', 2.2, '#2b6cb0')]
+};
+/* sinais e símbolos extra */
+const proib = i => '<circle cy="-3" r="16" fill="#fff" stroke="#d41f1f" stroke-width="4.5"/>' + i + POST;
+const obrig = i => '<circle cy="-3" r="17" fill="#1140c8"/>' + i + POST;
+const azul = i => F('M-15,-19H15V11H-15Z', '#1140c8') + i + POST;
+const man = (x, y, k = 1, c = '#111') => `<g transform="translate(${x} ${y}) scale(${k})"><circle cy="-7" r="2.4" fill="${c}"/>${L('M0,-4V3M0,-3L-5,1M0,-3L5,0M0,3L-4,10M0,3L4,10', 2.2, c)}</g>`;
+const car = (x, y, k = 1, c = '#111') => `<g transform="translate(${x} ${y}) scale(${k})">${F('M-6,0L-4,-5H4L6,0V5H-6Z', c)}<rect x="-3.2" y="-3.6" width="6.4" height="3" fill="#fff"/><rect x="-5.4" y="5" width="2.6" height="2" fill="${c}"/><rect x="2.8" y="5" width="2.6" height="2" fill="${c}"/></g>`;
+Object.assign(SYM, {
+  caution: ['Atenção', () => warn(F('M-2.6,-9H2.6L1.6,4H-1.6Z') + '<circle cy="8.5" r="2.4"/>')],
+  wBump: ['Lomba (sinal)', () => warn(F('M-12,10H12V7H8C5,1 -5,1 -8,7H-12Z'))],
+  wBad: ['Piso irregular', () => warn(F('M-12,10H12V7C9,1 4,1 0,7C-4,1 -9,1 -12,7Z'))],
+  wNarrow: ['Estreitamento', () => warn(L('M-6,11V4L-3,0V-6M6,11V4L3,0V-6', 3))],
+  wBridge: ['Ponte estreita', () => warn(L('M-7,11L-3.5,6V-1L-6,-5M7,11L3.5,6V-1L6,-5', 2.6))],
+  wDown: ['Descida perigosa', () => warn(F('M-11,-1L11,10H-11Z') + T(4, -.5, 7.5, '10%'))],
+  wUp: ['Subida íngreme', () => warn(F('M11,-1L-11,10H11Z') + T(-4, -.5, 7.5, '10%'))],
+  wSlip: ['Piso escorregadio', () => warn(car(0, -3, .8) + L('M-5,4C-8,6 -2,8 -5,11M5,4C2,6 8,8 5,11', 1.8))],
+  wRock: ['Queda de pedras', () => warn(F('M-9,11V-3L-4,-7L-3,0L0,3L1,11Z') + '<circle cx="4" cy="1" r="1.8"/><circle cx="7" cy="6" r="2.2"/><circle cx="4" cy="9.5" r="1.5"/>')],
+  wWorks: ['Obras', () => warn(man(-2, 0, .85) + F('M2,11L7,4L12,11Z'))],
+  wKids: ['Crianças', () => warn(man(-4, 1, .8) + man(4, 2.5, .7))],
+  wPed: ['Passadeira (perigo)', () => warn(man(0, -1, .8) + L('M-9,11H-6M-2,11H2M6,11H9', 2.4))],
+  wLights: ['Semáforo (sinal)', () => warn(F('M-3.6,-9H3.6V11H-3.6Z') + '<circle cy="-5.5" r="2.2" fill="#e33"/><circle cy="1" r="2.2" fill="#fb0"/><circle cy="7.5" r="2.2" fill="#3b4"/>')],
+  wRound: ['Rotunda (sinal)', () => warn(L('M4,-3A6,6 0 0 1 5,6M1,9A6,6 0 0 1 -6,5M-6,1A6,6 0 0 1 0,-4', 2.6) + F('M2,8.5L7,8.5L5.5,3.5ZM-4,10.5L-8,7L-3,5.5ZM-1,-7.5L4,-4.5L-1,-1Z'))],
+  wTl: ['Entronc. à esq.', () => warn(F('M3,11V-10H-3V-3H-10V2H-3V11Z'))],
+  wZ: ['Contracurva dir.', () => warn(L('M-5,11V6L4,1V-5', 3.4) + F('M9,-4H-1L4,-12Z'))],
+  wTrain: ['Passagem nível (sinal)', () => warn(L('M-11,2H11M-11,8H11M-8,-3V11M-3,-3V11M3,-3V11M8,-3V11', 1.8))],
+  wWind: ['Vento lateral', () => warn(F('M-5,-6L9,-3V1L-5,4Z') + L('M-6,-8V11', 2))],
+  noEntry: ['Sentido proibido', () => '<circle cy="-3" r="17" fill="#d41f1f"/>' + F('M-11,-6.5H11V.5H-11Z', '#fff') + POST],
+  noTraf: ['Trânsito proibido', () => proib('')],
+  noPass: ['Proib. ultrapassar', () => proib(car(-6, -3, .85, '#d41f1f') + car(6, -3, .85))],
+  noTruck: ['Proib. pesados', t => proib(T(0, 1, 11, t || '3,5 t')), '3,5 t'],
+  noTurnL: ['Proib. virar esq.', () => proib(L('M5,6V-2C5,-7 1,-7 -4,-7', 3) + F('M-3,-12L-10,-7L-3,-2Z') + L('M-11,-14L11,8', 3, '#d41f1f'))],
+  noTurnR: ['Proib. virar dir.', () => proib(L('M-5,6V-2C-5,-7 -1,-7 4,-7', 3) + F('M3,-12L10,-7L3,-2Z') + L('M11,-14L-11,8', 3, '#d41f1f'))],
+  endLim: ['Fim de limite', t => '<circle cy="-3" r="16" fill="#fff" stroke="#111" stroke-width="2"/>' + T(0, 3, 16, t || '60', '#888') + L('M-9,7L10,-13M-12,4L7,-15', 1.8) + POST, '60'],
+  oR: ['Obrig. direita', () => obrig(L('M-8,-3H3', 4, '#fff') + F('M2,-10L11,-3L2,4Z', '#fff'))],
+  oL: ['Obrig. esquerda', () => obrig(L('M8,-3H-3', 4, '#fff') + F('M-2,-10L-11,-3L-2,4Z', '#fff'))],
+  oU: ['Obrig. em frente', () => obrig(L('M0,7V-6', 4, '#fff') + F('M-7,-5L0,-15L7,-5Z', '#fff'))],
+  oRound: ['Rotunda (azul)', () => obrig(L('M5,-8A8,8 0 0 1 6,3M1,6A8,8 0 0 1 -8,-1M-7,-6A8,8 0 0 1 0,-11', 3, '#fff') + F('M2,7L9,5.5L5,0ZM-5,1.5L-11,0L-7,-6ZM-1,-15L5,-10L-1,-6Z', '#fff'))],
+  oKeep: ['Contornar placa', () => obrig(L('M-6,-9L4,1', 4, '#fff') + F('M8,5L7,-4L-1,4Z', '#fff'))],
+  prio: ['Via prioritária', () => F('M0,-21L18,-3L0,15L-18,-3Z', '#fff', 'stroke="#111" stroke-width="1.4"') + F('M0,-14L11,-3L0,8L-11,-3Z', '#ffc800') + POST],
+  endPrio: ['Fim de prioridade', () => F('M0,-21L18,-3L0,15L-18,-3Z', '#fff', 'stroke="#111" stroke-width="1.4"') + F('M0,-14L11,-3L0,8L-11,-3Z', '#ffc800') + L('M-8,5L8,-11M-11,2L5,-14', 1.8) + POST],
+  cross2: ['Passadeira', () => azul(F('M0,-16L12,7H-12Z', '#fff') + man(0, -2, .75))],
+  park: ['Parque', () => azul(T(0, 5, 25, 'P', '#fff'))],
+  hosp: ['Hospital', () => azul(T(0, 5, 25, 'H', '#fff'))],
+  dead: ['Rua sem saída', () => azul(F('M-3,8V-6H3V8Z', '#fff') + F('M-9,-14H9V-7H-9Z', '#d41f1f'))],
+  oneway: ['Sentido único', () => azul(L('M0,7V-6', 4.5, '#fff') + F('M-8,-5L0,-16L8,-5Z', '#fff'))],
+  endPlace: ['Fim de localidade', t => F('M-20,-12H20V6H-20Z', '#fff', 'stroke="#111" stroke-width="1.8"') + T(0, 1, 9, t || 'Vila') + L('M-18,5L18,-11', 2.2, '#d41f1f') + L('M0,7V19', 2.4), 'Vila'],
+  radar: ['Radar', () => F('M-13,-14H9V2H-13Z') + '<circle cx="-2" cy="-6" r="5.5" fill="#fff"/><circle cx="-2" cy="-6" r="2.6"/>' + F('M9,-10L17,-14V2L9,-2Z') + L('M-2,3V19', 2.6)],
+  dip: ['Depressão', () => L('M-19,-5H-12C-8,-5 -8,9 0,9S8,-5 12,-5H19', 3.2, '#d41f1f')],
+  bump1: ['Lomba', () => L('M-19,7H-12C-8,7 -8,-8 0,-8S8,7 12,7H19', 3.2, '#d41f1f')],
+  ditch: ['Valeta', () => L('M-19,-6H-7L0,9L7,-6H19', 3.2, '#d41f1f')],
+  summit: ['Topo / cume', () => L('M-19,9C-10,-9 10,-9 19,9', 3.2, '#d41f1f')],
+  comp: ['Compressão', () => L('M-19,-3H-12C-8,-3 -8,11 0,11S8,-3 12,-3H19', 3, '#d41f1f') + L('M0,-19V-2', 2.4) + F('M-5,-4H5L0,5Z')],
+  twisty: ['Sinuoso', () => L('M-8,17C-16,9 12,7 4,0S-14,-6 8,-17', 3.6, '#d41f1f')],
+  rough: ['Piso degradado', () => L('M-18,10L-11,-9L-5,10L2,-9L8,10L15,-9', 3.2, '#d41f1f')],
+  up: ['Subida', () => L('M-14,14L9,-9', 3) + F('M14,-14L11,0L0,-11Z')], down: ['Descida', () => L('M-14,-14L9,9', 3) + F('M14,14L0,11L11,0Z')],
+  hole: ['Buraco', () => '<circle r="15" fill="#fff" stroke="#111" stroke-width="3"/>' + L('M-10,-10L10,10M10,-10L-10,10', 3)],
+  ford: ['Passagem a vau', () => L('M-19,-5q5,-6 9.5,0t9.5,0t9.5,0t9.5,0M-19,3q5,-6 9.5,0t9.5,0t9.5,0t9.5,0', 2.4, '#2b6cb0') + L('M0,19V-10', 3) + F('M-6,-9L0,-19L6,-9Z')],
+  cattle: ['Grelha de gado', () => L('M-19,-10V12M19,-10V12M-19,-2H-9M19,-2H9M-19,6H-9M19,6H9', 2.2) + L('M-8,-2H8M-8,1.5H8M-8,5H8M-8,8.5H8', 1.8)],
+  barbed: ['Arame farpado', () => L('M-19,0H19', 2) + L('M-15,-4L-9,4M-9,-4L-15,4M-3,-4L3,4M3,-4L-3,4M9,-4L15,4M15,-4L9,4', 2)],
+  castle: ['Castelo', () => F('M-17,17V-12H-11V-7H-6V-12H6V-7H11V-12H17V17H5V8A5,5 0 0 0 -5,8V17Z', '#bbb', 'stroke="#111" stroke-width="1.8"')],
+  ruin: ['Ruína', () => F('M-17,16V-6L-11,-12L-6,-5L0,-9L5,1L12,-2L17,16Z', '#ccc', 'stroke="#111" stroke-width="1.8"') + F('M-11,3H-5V10H-11Z')],
+  cemet: ['Cemitério', () => L('M-12,-6V8M-17,-2H-7M12,-6V8M7,-2H17M0,-15V13M-6,-9H6', 2.8) + L('M-19,16H19', 2)],
+  monu: ['Monumento', () => F('M-4,-6L-2.5,-20H2.5L4,-6V8H-4Z', '#bbb', 'stroke="#111" stroke-width="1.6"') + F('M-9,8H9V13H-9ZM-14,13H14V18H-14Z', '#ddd', 'stroke="#111" stroke-width="1.6"')],
+  antenna: ['Antena', () => L('M-7,19L0,-10L7,19M-5,10L4,4M5,10L-4,4', 2) + L('M-7,-9A8,8 0 0 1 -7,-19M7,-9A8,8 0 0 0 7,-19', 2) + '<circle cy="-14" r="2.6"/>'],
+  mill: ['Moinho', () => F('M-8,18L-5,-4H5L8,18Z', '#eee', 'stroke="#111" stroke-width="1.8"') + L('M0,-5L-14,-15M0,-5L14,5M0,-5L10,-19M0,-5L-10,9', 2.6)],
+  wturb: ['Eólica', () => L('M0,-4V19', 3) + L('M0,-5V-20M0,-5L13,3M0,-5L-13,3', 3) + '<circle cy="-5" r="2.6"/>'],
+  factory: ['Fábrica', () => F('M-18,17V-2L-9,-8V-2L0,-8V-2L6,-6V-18H12V-2H18V17Z', '#ddd', 'stroke="#111" stroke-width="1.8"') + F('M-13,5H-8V11H-13ZM-3,5H2V11H-3ZM8,5H13V11H8Z')],
+  school: ['Escola', () => F('M-18,17V-2H-7L0,-9L7,-2H18V17Z', '#fff', 'stroke="#111" stroke-width="2"') + L('M0,-9V-20', 1.8) + F('M0,-20L9,-17L0,-14Z', '#d41f1f') + F('M-3,8H3V17H-3ZM-14,4H-9V9H-14ZM9,4H14V9H9Z')],
+  cafe: ['Café', () => F('M-13,-4H8V6A9,9 0 0 1 -13,6Z', '#fff', 'stroke="#111" stroke-width="2.4"') + L('M8,-1H12A4,4 0 0 1 12,7H8M-15,17H11M-7,-9q-3,-4 0,-8M1,-9q-3,-4 0,-8', 2.2)],
+  palm: ['Palmeira', () => L('M1,18C-2,8 -1,0 2,-6', 3.6, '#6b4a2b') + L('M2,-7C-6,-14 -12,-10 -15,-4M2,-7C8,-15 14,-11 17,-4M2,-7C-1,-16 -8,-18 -12,-15M2,-7C5,-17 11,-18 14,-15', 3, '#2a8a3a')],
+  pine: ['Pinheiro', () => F('M-2,10H2V19H-2Z', '#6b4a2b') + F('M0,-20L9,-7H5L12,2H7L14,11H-14L-7,2H-12L-5,-7H-9Z', '#1f7a35')],
+  bush: ['Vegetação', () => F('M-18,12C-22,2 -12,-4 -9,0C-8,-10 6,-10 6,-1C12,-6 21,2 17,12Z', '#5aa05a', 'stroke="#111" stroke-width="1.2"')],
+  vine: ['Vinha', () => L('M-14,18V-12M0,18V-12M14,18V-12M-19,-10H19', 2, '#6b4a2b') + '<circle cx="-7" cy="-6" r="4.5" fill="#3f8f3f"/><circle cx="7" cy="-6" r="4.5" fill="#3f8f3f"/><circle cx="-7" cy="2" r="2.6" fill="#7a2a7a"/><circle cx="7" cy="2" r="2.6" fill="#7a2a7a"/>'],
+  mount: ['Serra', () => F('M-20,14L-6,-12L2,2L8,-6L20,14Z', '#aaa', 'stroke="#111" stroke-width="1.8"') + F('M-6,-12L-10,-4L-6,-6L-3,-3L-2,-5Z', '#fff')],
+  lake: ['Lago', () => F('M-18,2C-19,-9 -6,-8 0,-10C10,-13 20,-5 17,4C15,12 2,9 -5,11C-12,12 -17,9 -18,2Z', '#9fd0f0', 'stroke="#2b6cb0" stroke-width="1.8"')],
+  river: ['Rio', () => L('M-19,-8C-8,-16 2,0 19,-8M-19,8C-8,0 2,16 19,8', 2.4, '#2b6cb0') + L('M-10,2q3,-3 6,0t6,0', 1.8, '#2b6cb0')],
+  tyre: ['Pneus', () => '<circle cx="-7" cy="5" r="8.5" fill="none" stroke="#111" stroke-width="6"/><circle cx="8" cy="-3" r="8.5" fill="#fff" stroke="#111" stroke-width="6"/>'],
+  barrel: ['Bidões', () => [-9, 9].map(x => `<rect x="${x - 7}" y="-12" width="14" height="25" rx="3" fill="#ccc" stroke="#111" stroke-width="1.8"/>` + L(`M${x - 7},-4H${x + 7}M${x - 7},5H${x + 7}`, 1.6)).join('')],
+  block: ['Blocos betão', () => F('M-18,14V0L-13,-5H-1V9L-6,14ZM2,14V-6L7,-11H18V9L13,14Z', '#ddd', 'stroke="#111" stroke-width="1.8"') + L('M-18,0H-6V14M-6,0L-1,-5M2,-6H13V14M13,-6L18,-11', 1.5)],
+  bin: ['Contentor', () => F('M-15,-8H15L12,14H-12Z', '#2f8f4a', 'stroke="#111" stroke-width="1.8"') + F('M-17,-13H17V-8H-17Z', '#2f8f4a', 'stroke="#111" stroke-width="1.8"') + '<circle cx="-8" cy="16" r="3"/><circle cx="8" cy="16" r="3"/>'],
+  hydrant: ['Boca incêndio', () => F('M-6,15V-6A6,7 0 0 1 6,-6V15ZM-9,15H9V19H-9ZM-11,-2H11V4H-11Z', '#d41f1f', 'stroke="#111" stroke-width="1.4"')],
+  lamp: ['Candeeiro', () => L('M-5,19V-10C-5,-18 3,-18 8,-16', 2.8) + F('M5,-18H16L14,-12H7Z', '#ffc800', 'stroke="#111" stroke-width="1.4"')],
+  bollard: ['Pilarete', () => F('M-5,18V-12A5,5 0 0 1 5,-12V18Z', '#fff', 'stroke="#111" stroke-width="2"') + F('M-5,-9H5V-3H-5Z', '#d41f1f')],
+  cone: ['Cone', () => F('M-4,-18H4L12,14H-12Z', '#ff7a1a', 'stroke="#111" stroke-width="1.4"') + F('M-7.5,-3H7.5L9,4H-9Z', '#fff') + F('M-16,14H16V18H-16Z', '#ff7a1a', 'stroke="#111" stroke-width="1.4"')],
+  toll: ['Portagem', () => F('M-19,-14H19V-6H-19Z', '#1140c8') + T(0, -7.6, 7, '€', '#fff') + L('M-16,-6V17M0,-6V17M16,-6V17', 2.6) + L('M-14,8H-3M3,8H14', 3, '#d41f1f')],
+  reset: ['Pôr a zero', () => '<circle cx="-7" cy="-7" r="6"/>' + L('M-3,-3L14,14', 4) + T(9, -6, 11, '0,00', '#d41f1f')],
+  dist: ['Distância', t => L('M-17,8H17', 2) + F('M-20,8L-13,4V12ZM20,8L13,4V12Z') + T(0, 1, 11, t || '350 m'), '350 m'],
+  keepL: ['Pela esquerda', () => T(0, 6, 17, 'kpL')], keepR: ['Pela direita', () => T(0, 6, 17, 'kpR')], keepS: ['Sempre em frente', () => T(0, 6, 17, 'kpS')]
+});
+/* grupos da paleta */
+const GROUPS = {
+  'Prioridade e perigo': 'stop yield lights prio endPrio d1 d2 d3 caution',
+  'Sinais de perigo': 'wR wL wS wZ wT wTl wX wRound wBump wBad wNarrow wBridge wDown wUp wSlip wRock wWorks wKids wPed wLights wTrain wA wWind chevR chevL',
+  'Proibição e obrigação': 'lim endLim noover noPass noEntry noTraf noTruck noTurnL noTurnR oR oL oU oRound oKeep',
+  'Indicação e localidade': 'bus cross2 park hosp dead oneway endPlace board toll radar',
+  'Marcos e notas': 'km hm reset dist keepL keepR keepS',
+  'Estrada e piso': 'bumps bump1 dip ditch comp summit up down twisty rough hole ford water bridge tunnel rail cattle barrier cone bollard',
+  'Edifícios e referências': 'house church cross cemet castle ruin monu mill school factory cafe fuel wall gate fence barbed tank well mirror pole pylon antenna wturb lamp bin hydrant block barrel tyre',
+  'Natureza': 'tree pine palm bush vine rocks mount river lake'
 };
 const sym = (s, t, x = 0, y = 0, k = 1, x2 = '') => SYM[s] ? `<g transform="translate(${x} ${y}) scale(${k})" ${x2}>${SYM[s][1](t)}</g>` : '';
 
@@ -702,10 +809,10 @@ async function takePhoto(done) {
     const stop = () => { st.getTracks().forEach(t => t.stop()); e.remove(); }; e.querySelector('[data-x]').onclick = stop; e.querySelector('[data-s]').onclick = () => { if (!v.videoWidth) return; pos = now() || pos; const s = shrink(v, v.videoWidth, v.videoHeight); stop(); got(s); };
   } else { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment'); i.onchange = () => { const f = i.files[0]; if (!f) return; const m = new Image(); m.onload = () => got(shrink(m, m.width, m.height)); m.src = URL.createObjectURL(f); }; i.click(); }
 }
-const TAGS = [['Placa', 'placa'], ['Marco', 'km'], ['Sinal', 'sinal'], ['Muro', 'wall'], ['Portão', 'gate'], ['Casa', 'house'], ['Poste', 'pole'], ['Outro', '']];
+const TAGS = [['Placa', 'placa'], ['Marco', 'km'], ['Sinal', 'sinal'], ['Muro', 'wall'], ['Portão', 'gate'], ['Casa', 'house'], ['Poste', 'pole'], ['Paragem de autocarro', 'bus'], ['Outro', '']];
 async function askTag(p) { const r = await dialog('O que é?', '<p class="m">Serve só para já sair com o símbolo certo. Podes mudar em casa.</p>', TAGS.map(t => [t[0]])); p.tag = TAGS[r.i][1];
   if (p.tag === 'placa') { const x = await dialog('O que diz a placa?', '<p class="m">Podes deixar em branco e recortar a foto em casa.</p><textarea rows="2" aria-label="Texto da placa"></textarea>', [['← Esquerda'], ['Direita →', 'p'], ['Em frente']]); p.txt = x.val.trim(); p.dir = 'LRU'[x.i]; }
-  if (p.tag === 'sinal') p.sym = await palette(1) || 'lim';
+  if (p.tag === 'sinal') p.sym = await palette();
   save(); }
 /* põe na figura o que a etiqueta da foto diz */
 function tagInto(f, p) { if (p.tag === 'placa') f.info.push({ k: 'sign', dir: p.dir || 'R', t: p.txt || '?', c: 'w' }); else if (p.tag === 'sinal') f.info.push({ k: 'sym', s: p.sym || 'lim', t: p.sym ? SYM[p.sym][2] : '?' }); else if (p.tag) f.syms.push({ s: p.tag, x: p.tag === 'km' ? 60 : 142, y: 50, k: .95, t: SYM[p.tag][2] }); }
@@ -725,16 +832,18 @@ function undoCut() { const c = S.cut; if (!c) return; const tail = S.points.slic
 const OVP = ['https://overpass.private.coffee/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 async function fetchOsm(pts) {
   const els = [];
-  for (const q of overpassQuery(pts)) { let ok = null; for (const u of OVP) { try { const c = new AbortController(), t = setTimeout(() => c.abort(), 45000), r = await fetch(u, { method: 'POST', body: new URLSearchParams({ data: q }), signal: c.signal }); clearTimeout(t); if (r.ok) { ok = await r.json(); break; } } catch { } } if (!ok) throw 0; els.push(...ok.elements); }
+  for (const q of overpassQuery(pts)) { let ok = null; for (const u of OVP) { try { const c = new AbortController(), t = setTimeout(() => c.abort(), 45000), r = await fetch(u, { method: 'POST', body: new URLSearchParams({ data: q }), signal: c.signal }); clearTimeout(t); if (r.ok) { const j = await r.json(); if (!/error|timed out/i.test(j.remark || '') && j.elements && j.elements.some(e => e.type === 'way')) { ok = j; break; } } } catch { } } if (!ok) throw 0; els.push(...ok.elements); }
   return { elements: trimOsm(els, pts) };
 }
 function trimOsm(els, pts) { const T = ['highway', 'name', 'ref', 'surface', 'tracktype', 'oneway', 'junction', 'bridge', 'tunnel', 'service', 'amenity', 'railway'], seen = new Set(); return els.filter(e => { const k = e.type + e.id; return seen.has(k) ? false : seen.add(k); }).map(e => { const t = {}; T.forEach(k => { if (e.tags && e.tags[k]) t[k] = e.tags[k]; }); const o = e.type === 'node' ? { type: 'node', id: e.id, lat: e.lat, lon: e.lon } : { type: 'way', id: e.id, nodes: e.nodes }; if (Object.keys(t).length) o.tags = t; return o; }); }
+/* parte do track que tem estrada do mapa por perto (0 a 1) */
+function cover(osm, pts) { if (!osm) return 0; const g = graph(osm), S0 = simplify(pts, 6), ids = [...g.adj.keys()].map(i => g.nodes.get(i)), segs = []; g.ways.forEach(w => { for (let i = 1; i < w.nodes.length; i++) { const a = g.nodes.get(w.nodes[i - 1]), b = g.nodes.get(w.nodes[i]); if (a && b) segs.push([a, b]); } }); let n = 0; S0.forEach(p => { const kx = 111195 * Math.cos(p.lat * RAD), k = 111195; if (segs.some(([a, b]) => { const ax = (a.lon - p.lon) * kx, ay = (a.lat - p.lat) * k, dx = (b.lon - a.lon) * kx, dy = (b.lat - a.lat) * k, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0; return Math.hypot(ax + dx * t, ay + dy * t) < 25; })) n++; }); return n / S0.length; }
 async function makeFigs(useNet = true) {
   let fail = false;
   if (!S.osm && useNet) { toast('A ir buscar o mapa do OpenStreetMap…', null, null, 90000); try { S.osm = await fetchOsm(S.points); } catch { fail = true; } }
   const total = measure(S.points), auto = buildFigures(S.points, S.osm);
   const keep = S.figs.filter(f => f.edited || f.m != null || f.fixed || (f.photos.length && f.why !== 'Foto') || (!f.auto && f.why !== 'Foto'));
-  auto.forEach(f => { const old = keep.find(k => k.auto && !k.edited && k.kind !== 'mark' && Math.abs(k.d - f.d) < 18); if (old) { ['kind', 'exit', 'roads', 'px', 'pi', 'detour', 'level', 'why', 'exitLabel'].forEach(x => { old[x] = f[x]; }); return; } if (keep.some(k => Math.abs(k.d - f.d) < 18) || S.ignored.some(d => Math.abs(d - f.d) < 15)) return; f.on = f.level === 'must' || f.level === 'fork'; keep.push(f); });
+  auto.forEach(f => { const same = k => k.kind === f.kind && Math.abs(k.exit - f.exit) <= 10 && k.roads.length === f.roads.length, old = keep.find(k => k.auto && (!k.edited || (!k.drawn && !k.sch && same(k))) && k.kind !== 'mark' && Math.abs(k.d - f.d) < 18); if (old) { ['kind', 'exit', 'roads', 'px', 'pi', 'detour', 'level', 'why', 'exitLabel', 'extra'].forEach(x => { old[x] = f[x]; }); return; } if (keep.some(k => Math.abs(k.d - f.d) < 18) || S.ignored.some(d => Math.abs(d - f.d) < 15)) return; f.on = f.level === 'must' || f.level === 'fork'; keep.push(f); });
   if (!keep.some(f => f.fixed === 'start')) { const a = mk('mark', 0, 0, []), b = mk('mark', total, 0, []); a.fixed = 'start'; b.fixed = 'end'; a.m = 0; a.on = b.on = true; keep.push(a, b); }
   keep.find(f => f.fixed === 'end').d = total;
   S.photos.forEach(p => {
@@ -750,6 +859,9 @@ async function makeFigs(useNet = true) {
 }
 function heads() { const [c, t] = TYPES[S.type]; S.figs.forEach(f => { if (!f.fixed || f.headEdited) return; const i = f.fixed === 'start'; f.head = S.type === 'L' ? `${S.name}\n${i ? 'INÍCIO' : 'FIM'} DA LIGAÇÃO` : `${S.name.toUpperCase()}\n${i ? 'INÍCIO' : 'FIM'}\n${c}\n${t}`; }); }
 const used = () => S.figs.filter(f => f.on);
+/* placas por preencher ('?') saem quando se põe a informação certa, e nunca vão para a folha final */
+const vazio = i => (i.k === 'sign' || i.k === 'sym') && i.t === '?';
+const addInfo = (f, it) => { f.info = f.info.filter(i => !vazio(i)); f.info.push(it); };
 const F0 = id => S.figs.find(f => f.id === id);
 
 /* ---- ecrãs ---- */
@@ -760,7 +872,7 @@ async function viewHome() {
   <p>Grava o troço na estrada. As mudanças de direção são desenhadas a partir do mapa.</p><button class="p" style="width:100%;min-height:68px;font-size:21px" data-a="new">Gravar troço</button>
   <div class="row" style="margin-top:8px"><button data-a="import">Abrir ficheiro</button><button data-a="demo">Ver exemplo</button></div>
   ${L.length ? `<h2>Os meus troços</h2>${L.map(s => `<div class="st"><div><b>${esc(s.name)}</b><span class="m">${TYPES[s.type][1]} · ${km(s.points.length ? s.points[s.points.length - 1].d || 0 : 0)} km · ${s.figs.filter(f => f.on).length} figuras${s.recording ? ' · <b class="no" style="display:inline;font-size:15px">gravação por acabar</b>' : ''}</span></div><button class="p s" data-a="open" data-id="${s.id}">Abrir</button><button class="t s" data-a="delst" data-id="${s.id}" aria-label="Apagar ${esc(s.name)}">Apagar</button></div>`).join('')}` : ''}
-  <p class="m" style="margin-top:22px">«Abrir ficheiro» aceita GPX (por exemplo, da RallyPace) e cópias desta app. Os troços ficam guardados só neste telemóvel. Versão 4.</p></main>`;
+  <p class="m" style="margin-top:22px">«Abrir ficheiro» aceita GPX (por exemplo, da RallyPace) e cópias desta app. Os troços ficam guardados só neste telemóvel. Versão 6.</p></main>`;
 }
 function openStage(s, t = 'figs') { S = s; measure(S.points); tab = t; V = 'stage'; loadPhotos(S).then(viewStage); }
 function viewStage() {
@@ -803,7 +915,7 @@ function tabMap() {
 /* folha A4 */
 function sheets(mode) {
   const U = used(), D = distances(U), end = D[D.length - 1] || 0, aft = Math.round((S.after || 0) * 100) * 10, en = mode === 'ensaio', rows = [];
-  U.forEach((f, i) => { const ph = f.fixed === 'start' && S.startPhoto && PH[f.photos[0]]; if (ph) rows.push({ h: 2, html: `<tr><td></td><td></td><td class="ph" colspan="2" style="height:58mm"><img src="${ph}" alt=""></td><td></td><td></td>${en ? '<td></td>' : ''}</tr>` }); const q = f.m == null ? ' ap' : '', a = f.m == null && en ? '≈' : ''; rows.push({ h: 1, html: `<tr><td class="${q}">${a}${km(D[i])}<span class="no">${i + 1}</span></td><td class="pa${q}">${km(i ? D[i] - D[i - 1] : 0)}</td><td>${svgFig(f)}</td><td class="${f.photoInfo ? 'pi' : ''}" style="background:${zoneOf(f)}">${f.photoInfo && PH[f.photos[0]] ? `<img src="${PH[f.photos[0]]}" alt="">` : svgInfo(f)}</td><td class="${q}">${km(end - D[i])}</td><td class="rt${q}">${km(end - D[i] + aft)}</td>${en ? '<td></td>' : ''}</tr>` }); });
+  U.forEach((f, i) => { const ph = f.fixed === 'start' && S.startPhoto && PH[f.photos[0]]; if (ph) rows.push({ h: 2, html: `<tr><td></td><td></td><td class="ph" colspan="2" style="height:58mm"><img src="${ph}" alt=""></td><td></td><td></td>${en ? '<td></td>' : ''}</tr>` }); const q = f.m == null ? ' ap' : '', a = f.m == null && en ? '≈' : ''; rows.push({ h: 1, html: `<tr><td class="${q}">${a}${km(D[i])}<span class="no">${i + 1}</span></td><td class="pa${q}">${km(i ? D[i] - D[i - 1] : 0)}</td><td>${svgFig(f)}</td><td class="${f.photoInfo ? 'pi' : ''}" style="background:${zoneOf(f)}">${f.photoInfo && PH[f.photos[0]] ? `<img src="${PH[f.photos[0]]}" alt="">` : svgInfo(en ? f : { ...f, info: f.info.filter(x => !vazio(x)) })}</td><td class="${q}">${km(end - D[i])}</td><td class="rt${q}">${km(end - D[i] + aft)}</td>${en ? '<td></td>' : ''}</tr>` }); });
   const pages = [[]]; let h = 0; rows.forEach(r => { if (h + r.h > 8) { pages.push([]); h = 0; } pages[pages.length - 1].push(r.html); h += r.h; });
   const cols = en ? [19, 16, 50, 50, 19, 17, 19] : [20, 18, 56, 56, 21, 19];
   return pages.map((p, i) => `<div class="sheet"><div class="hd">${S.logo ? `<img src="${S.logo}" alt="">` : ''}<div>${S.event ? `<b>${esc(S.event)}</b><br>` : ''}${esc(S.name)}${S.type === 'L' ? '' : ` · ${TYPES[S.type][0]} ${TYPES[S.type][1]}`}<br>Total km ${km(end)}${S.date ? ' · ' + esc(S.date) : ''}${en ? ' · <b style="font-size:12pt;color:#d41f1f">ENSAIO</b>' : ''}</div><div class="pg">Pág. <b>${i + 1}</b> de <b>${pages.length}</b></div></div><table><colgroup>${cols.map(c => `<col style="width:${c}mm">`).join('')}</colgroup><tr><th colspan="2">Distância</th><th rowspan="2">Direcção</th><th rowspan="2">Informação</th><th>Distância</th><th rowspan="2" style="font-size:7pt">Distância Regressiva Total</th>${en ? '<th rowspan="2">Medido</th>' : ''}</tr><tr><th>Total</th><th>Parcial</th><th>Regressiva</th></tr>${p.join('')}</table><div class="ft"><span>${en ? 'Ensaio: valores a cinzento com ≈ ainda por medir.' : 'A bola vermelha marca o local exato da medição.'}</span><span>RallyPace Roadbook${S.osm ? ' · Mapa © colaboradores do OpenStreetMap' : ''}</span></div></div>`).join('');
@@ -826,7 +938,7 @@ function viewFig() {
   app.innerHTML = `<header><button class="t" data-a="back">‹ ${M ? 'Medição' : 'Figuras'}</button><h1>Figura ${i + 1} de ${U.length}</h1><button class="t" data-a="prev" ${i < 1 ? 'disabled' : ''} aria-label="Figura anterior">◀</button><button class="t" data-a="next" ${i > U.length - 2 ? 'disabled' : ''} aria-label="Figura seguinte">▶</button></header><main>
   <div class="box" id="eb" style="margin-top:0"></div><p class="m">Arrasta a bola vermelha e os símbolos para o sítio certo.${f.why ? ' ' + esc(f.why) + '.' : ''}</p>
   ${f.roads.some(r => r.sure === false) ? '<div class="warn">O mapa não diz o piso de uma das estradas. Confirma em baixo se é terra.</div>' : ''}
-  <div class="row"><div><label for="em">Distância total medida (km)</label><input id="em" inputmode="decimal" placeholder="≈ ${km(D[i])}" value="${f.m == null ? '' : km(f.m)}" ${f.fixed === 'start' ? 'disabled' : ''}></div><div><label for="ev">Média a partir daqui (km/h)</label><input id="ev" inputmode="decimal" value="${esc(f.speed || '')}"></div></div><div id="emw"></div>
+  <div class="row"><div><label for="em">Distância total medida (km)</label><input id="em" inputmode="decimal" placeholder="≈ ${km(D[i])}" value="${f.m == null ? '' : km(f.m)}" ${f.fixed === 'start' ? 'disabled' : ''}></div><div><label for="ev">Média a partir daqui (km/h)</label><input id="ev" inputmode="decimal" value="${esc(f.speed || '')}"></div></div><div id="emw"></div>${U.slice(i).some(x => x.m != null) && f.fixed !== 'start' ? `${f.extra && f.m == null ? `<div class="warn">Mediste o troço sem fazer esta saída? Então faltam cerca de ${f.extra} m a todas as figuras a partir daqui.</div>` : ''}<button class="s" style="margin-top:8px" data-a="shift">Somar ou tirar metros daqui para a frente</button>` : ''}
   <h2>Informação</h2><div class="box" id="ei" style="background:${zoneOf(f)};margin-top:0"></div><div id="il"></div><div class="wrap" style="margin-top:8px"><button class="s" data-a="isign">+ Placa de direção</button><button class="s" data-a="iplace">+ Localidade</button><button class="s" data-a="isym">+ Sinal ou símbolo</button><button class="s" data-a="itxt">+ Texto</button><button class="s" data-a="ifoto">+ Foto de uma placa</button></div>
   ${f.photos.length ? `<h2 id="fotos">Foto</h2><div class="fot">${f.photos.map(p => PH[p] ? `<img src="${PH[p]}" alt="Foto da figura">` : '').join('')}</div><div class="wrap" style="margin-top:8px">${f.photos.map((p, i) => PH[p] ? `<button class="p s" data-a="crop" data-p="${p}">Recortar a placa${f.photos.length > 1 ? ' da foto ' + (i + 1) : ''}</button>` : '').join('')}</div><label class="c"><input type="checkbox" data-k="photoInfo" ${f.photoInfo ? 'checked' : ''}>Imprimir a foto na coluna Informação</label>` : ''}
   <h2>Desenho</h2><div class="wrap"><button class="s" data-a="dsym">+ Símbolo no desenho</button><button class="s" data-a="road">+ Estrada</button><button class="s" data-a="ballr">Repor a bola</button></div><div id="dl"></div>
@@ -843,7 +955,16 @@ function lists() {
   $('#dl').innerHTML = `${f.noArrow ? '' : `<div class="li"><label for="ex">A tua saída: <b id="exv">${f.exit}°</b></label><input id="ex" type="range" min="-170" max="170" step="5" value="${f.exit}"></div>`}` + f.roads.map((r, i) => `<div class="li"><label for="r${i}">Estrada ${i + 1}${r.label ? ' (' + esc(r.label) + ')' : ''}</label><input id="r${i}" data-road="${i}" type="range" min="-175" max="175" step="5" value="${r.a}"><div class="row"><label class="c"><input type="checkbox" data-dirt="${i}" ${r.dirt ? 'checked' : ''}>Terra (tracejado)</label><button class="s f0" data-a="rmroad" data-i="${i}">Tirar</button></div></div>`).join('') + f.syms.map((s, i) => `<div class="li row"><svg class="f0" viewBox="-22 -22 44 44" width="40" height="40" style="flex:none">${sym(s.s, s.t)}</svg>${SYM[s.s][2] !== undefined ? `<textarea rows="1" data-st="${i}" aria-label="Texto do símbolo">${esc(s.t || '')}</textarea>` : `<span>${SYM[s.s][0]}</span>`}<button class="s f0" data-a="big" data-i="${i}" aria-label="Aumentar">+</button><button class="s f0" data-a="small" data-i="${i}" aria-label="Diminuir">−</button><button class="s f0" data-a="rmsym" data-i="${i}">Tirar</button></div>`).join('');
   $('#il').innerHTML = (f.fixed ? `<label for="eh">Cabeçalho</label><textarea id="eh" rows="4">${esc(f.head || '')}</textarea>` : '') + f.info.map((it, i) => it.k === 'img' ? `<div class="li row"><img src="${PH[it.id] || ''}" alt="Placa recortada" style="max-height:60px;max-width:60%;flex:none;width:auto"><span></span><button class="s f0" data-a="rminfo" data-i="${i}">Tirar</button></div>` : it.k === 'sym' ? `<div class="li row"><svg viewBox="-22 -22 44 44" width="40" height="40" style="flex:none">${sym(it.s, it.t)}</svg>${SYM[it.s][2] !== undefined ? `<textarea rows="1" data-it="${i}" aria-label="Texto do sinal">${esc(it.t || '')}</textarea>` : `<span>${SYM[it.s][0]}</span>`}<button class="s f0" data-a="rminfo" data-i="${i}">Tirar</button></div>` : `<div class="li"><textarea rows="${Math.min(3, String(it.t).split('\n').length)}" data-it="${i}" aria-label="Texto">${esc(it.t)}</textarea><div class="wrap" style="margin-top:6px">${it.k === 'sign' ? `<button class="s" data-a="idir" data-i="${i}">${{ R: 'Direita →', L: '← Esquerda', U: 'Em frente' }[it.dir]}</button><button class="s ${it.x ? 'p' : ''}" data-a="ix" data-i="${i}" aria-pressed="${!!it.x}">Riscada</button><button class="s" data-a="icol" data-i="${i}">${{ w: 'Branca', b: 'Azul', g: 'Verde', n: 'Castanha' }[it.c || 'w']}</button>` : ''}<button class="s" data-a="rminfo" data-i="${i}">Tirar</button></div></div>`).join('');
 }
-async function palette(info) { const ks = Object.keys(SYM); const r = await dialog('Escolhe o símbolo', `<div class="pal">${ks.map((k, i) => `<button data-i="${i}"><svg viewBox="-24 -24 48 48">${sym(k, SYM[k][2])}</svg>${SYM[k][0]}</button>`).join('')}</div>`, []).catch(() => null); return r && ks[r.i]; }
+function palette() {
+  return new Promise(ok => {
+    const e = document.createElement('div'), nm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); let rec = []; try { rec = JSON.parse(localStorage.getItem('rb-sym') || '[]').filter(k => SYM[k]); } catch { }
+    e.className = 'dlg'; e.innerHTML = `<div class="palw" role="dialog" aria-label="Escolhe o símbolo"><div class="row"><input id="pq" type="search" placeholder="Procurar: curva, igreja, autocarro…" aria-label="Procurar símbolo"><button class="f0" data-x>Fechar</button></div><div id="pg"></div></div>`; document.body.append(e);
+    const cell = k => `<button data-k="${k}"><svg viewBox="-24 -24 48 48">${sym(k, SYM[k][2])}</svg>${SYM[k][0]}</button>`;
+    const draw = () => { const f = nm(e.querySelector('#pq').value.trim()), G = Object.entries(GROUPS).map(([g, l]) => [g, l.split(' ').filter(k => !f || nm(SYM[k][0]).includes(f) || nm(g).includes(f))]).filter(g => g[1].length); if (!f && rec.length) G.unshift(['Usados há pouco', rec]); e.querySelector('#pg').innerHTML = G.length ? G.map(([g, l]) => `<h3>${g}</h3><div class="pal">${l.map(cell).join('')}</div>`).join('') : '<p>Não há símbolo com esse nome. Experimenta outra palavra, ou usa a foto da placa.</p>'; };
+    draw(); e.querySelector('#pq').oninput = draw;
+    e.onclick = v => { const k = v.target.closest('[data-k]')?.dataset.k; if (k) { rec = [k, ...rec.filter(x => x !== k)].slice(0, 8); try { localStorage.setItem('rb-sym', JSON.stringify(rec)); } catch { } e.remove(); ok(k); } else if (v.target === e || v.target.closest('[data-x]')) { e.remove(); ok(null); } };
+  });
+}
 /* recortar a placa da foto, com o dedo */
 function crop(src) {
   return new Promise(ok => {
@@ -857,7 +978,7 @@ function crop(src) {
     sv.onclick = () => { const W = im.naturalWidth, H = im.naturalHeight, sw = r[2] * W, sh = r[3] * H, k = Math.max(1, Math.min(3, 500 / sw)), cv = document.createElement('canvas'); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k); const x = cv.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, r[0] * W, r[1] * H, sw, sh, 0, 0, cv.width, cv.height); e.remove(); ok({ src: cv.toDataURL('image/jpeg', .85), r: sw / sh }); };
   });
 }
-async function cropInto(f, pid) { if (!PH[pid]) return; const c = await crop(PH[pid]); if (!c) return; const id = uid(); PH[id] = c.src; await put('photos', { id, src: c.src }).catch(() => toast('Não consegui guardar o recorte.')); const i = f.info.findIndex(x => x.k === 'sign' && x.t === '?' || x.k === 'sym' && x.t === '?'), it = { k: 'img', id, r: +c.r.toFixed(3) }; i >= 0 ? f.info[i] = it : f.info.push(it); f.edited = true; save(); if (V === 'fig') viewFig(); }
+async function cropInto(f, pid) { if (!PH[pid]) return; const c = await crop(PH[pid]); if (!c) return; const id = uid(); PH[id] = c.src; await put('photos', { id, src: c.src }).catch(() => toast('Não consegui guardar o recorte.')); addInfo(f, { k: 'img', id, r: +c.r.toFixed(3) }); f.edited = true; save(); if (V === 'fig') viewFig(); }
 let drag = null;
 document.addEventListener('pointerdown', e => { const g = e.target.closest('#eb [data-drag]'); if (!g) return; e.preventDefault(); drag = g.dataset.drag; });
 document.addEventListener('pointermove', e => { if (!drag) return; const sv = $('#eb svg'); if (!sv) return drag = null; const b = sv.getBoundingClientRect(), x = Math.max(8, Math.min(192, (e.clientX - b.left) / b.width * 200)), y = Math.max(8, Math.min(102, (e.clientY - b.top) / b.height * 110)), f = F0(figId); if (drag === 'b') f.ball = { x: Math.round(x), y: Math.round(y) }; else Object.assign(f.syms[+drag.slice(1)], { x: Math.round(x), y: Math.round(y) }); f.edited = true; paintFig(); });
@@ -925,7 +1046,7 @@ const A = {
   open: async d => { const s = await get('stages', d.id); if (s.recording) { S = s; await loadPhotos(S); measure(S.points); live = { v: 0, p: null }; go('rec'); toast('A gravação foi interrompida aqui. Podes continuar ou carregar em Fim.'); } else openStage(s); },
   delst: async d => { const s = await get('stages', d.id), r = await dialog(`Apagar «${s.name}»?`, '<p>O track, as figuras e as fotos são apagados deste telemóvel.</p>', [['Apagar', 'r'], ['Cancelar']]); if (r.i) return; for (const p of [...s.photos, ...s.figs.flatMap(f => f.info.filter(i => i.k === 'img'))]) await del('photos', p.id); await del('stages', d.id); viewHome(); },
   import: () => pick('', importFile), demo: async () => { S = newStage('Troço de exemplo'); S.id = 'exemplo'; S.ts = Date.now(); S.points = DEMO.pts.map(p => ({ lat: p[0], lon: p[1], t: 0 })); S.osm = DEMO.osm; await makeFigs(false); const s = S.figs[0]; s.speed = '45'; tab = 'figs'; V = 'stage'; scrollTo(0, 0); viewStage(); toast('Percurso simulado sobre estradas reais do OpenStreetMap, na Baviera.', null, null, 7000); },
-  tab: d => { tab = d.t; scrollTo(0, 0); viewStage(); }, cfg: () => go('cfg'), osm: async () => { const o = S.osm; S.osm = null; toast('A ir buscar o mapa…', null, null, 90000); try { S.osm = await fetchOsm(S.points); } catch { S.osm = o; return toast('Não consegui chegar ao mapa. Confirma a internet e tenta outra vez.'); } await makeFigs(false); viewStage(); toast('Mapa atualizado. O que corrigiste ficou como estava.'); },
+  tab: d => { tab = d.t; scrollTo(0, 0); viewStage(); }, cfg: () => go('cfg'), osm: async () => { const o = S.osm; S.osm = null; toast('A ir buscar o mapa…', null, null, 90000); try { const nv = await fetchOsm(S.points); if (o && cover(nv, S.points) < cover(o, S.points) - .05) throw 0; S.osm = nv; } catch { S.osm = o; if (o) { await makeFigs(false); viewStage(); return toast('O servidor do mapa não respondeu bem. Usei o mapa que já estava guardado neste troço.'); } return toast('Não consegui chegar ao mapa. Confirma a internet e tenta outra vez.'); } await makeFigs(false); viewStage(); toast('Mapa atualizado. O que corrigiste ficou como estava.'); },
   fig: d => { go.y = scrollY; figId = d.id; go('fig'); }, use: d => { const f = F0(d.id); f.on = f.edited = true; save(); viewStage(); }, ign: d => { const f = F0(d.id); S.ignored.push(f.d); S.figs = S.figs.filter(x => x !== f); save(); viewStage(); toast('Sugestão tirada.', 'Desfazer', () => { S.figs.push(f); S.figs.sort((a, b) => a.d - b.d); S.ignored.pop(); save(); viewStage(); }); },
   showall: () => { showAll = !showAll; viewStage(); }, ditlist: () => { figId = null; go('list'); },
   addfig: async () => { const T0 = S.points[S.points.length - 1].d, r = await dialog('Nova figura', `<label for="nf">A quantos km da partida? (0 a ${km(T0)})</label><input id="nf" inputmode="decimal">`, [['Criar', 'p'], ['Cancelar']]); if (r.i) return; const x = num(r.val); if (x == null || x < 0 || x * 1000 > T0) return toast('Esse quilómetro fica fora do troço.'); addAt(x * 1000); },
@@ -933,15 +1054,21 @@ const A = {
   rmfig: () => { const f = F0(figId); f.on = false; S.figs = S.figs.filter(x => x !== f); S.ignored.push(f.d); save(); A.back(); toast('Figura tirada.', 'Desfazer', () => { f.on = true; S.figs.push(f); S.figs.sort((a, b) => a.d - b.d); S.ignored.pop(); save(); M ? viewMed() : viewStage(); }); },
   prev: () => { const U = used(); figId = U[U.indexOf(F0(figId)) - 1].id; viewFig(); scrollTo(0, 0); }, next: () => { const U = used(); figId = U[U.indexOf(F0(figId)) + 1].id; viewFig(); scrollTo(0, 0); },
   zin: () => tabMap.zoom(.6), zout: () => tabMap.zoom(1.6), zall: () => tabMap.zoom(0), mode: d => { sheetMode = d.m; viewStage(); }, print: doPrint,
-  isign: () => ed(f => f.info.push({ k: 'sign', dir: f.exit < -20 ? 'L' : 'R', t: f.exitLabel || 'Localidade', c: 'w' })), iplace: () => ed(f => f.info.push({ k: 'place', t: 'Localidade' })), itxt: () => ed(f => f.info.push({ k: 'txt', t: 'Texto' })),
-  isym: async () => { const k = await palette(); if (k) ed(f => f.info.push({ k: 'sym', s: k, t: SYM[k][2] })); }, dsym: async () => { const k = await palette(); if (k) ed(f => f.syms.push({ s: k, x: 146, y: 50, k: .9, t: SYM[k][2] })); },
+  isign: () => ed(f => addInfo(f, { k: 'sign', dir: f.exit < -20 ? 'L' : 'R', t: f.exitLabel || 'Localidade', c: 'w' })), iplace: () => ed(f => addInfo(f, { k: 'place', t: 'Localidade' })), itxt: () => ed(f => f.info.push({ k: 'txt', t: 'Texto' })),
+  isym: async () => { const k = await palette(); if (k) ed(f => addInfo(f, { k: 'sym', s: k, t: SYM[k][2] })); }, dsym: async () => { const k = await palette(); if (k) ed(f => f.syms.push({ s: k, x: 146, y: 50, k: .9, t: SYM[k][2] })); },
   crop: d => cropInto(F0(figId), d.p), ifoto: () => { const f = F0(figId), i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment'); i.onchange = () => { const m = new Image(); m.onload = async () => { const k = Math.min(1, 1920 / Math.max(m.width, m.height)), c = document.createElement('canvas'); c.width = m.width * k; c.height = m.height * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height); const p = { id: uid(), lat: f.lat, lon: f.lon, t: Date.now(), i: S.points.findIndex(q => q.d >= f.d), tag: '' }; PH[p.id] = c.toDataURL('image/jpeg', .75); await put('photos', { id: p.id, src: PH[p.id] }); S.photos.push(p); f.photos.push(p.id); save(); cropInto(f, p.id); }; if (i.files[0]) m.src = URL.createObjectURL(i.files[0]); }; i.click(); },
-  road: () => ed(f => f.roads.push({ a: [90, -90, 45, -45, 135].find(a => !f.roads.some(r => Math.abs(r.a - a) < 20) && Math.abs(f.exit - a) > 20) ?? 20, dirt: false })), ballr: () => ed(f => f.ball = null),
-  rmroad: d => ed(f => f.roads.splice(d.i, 1)), rmsym: d => ed(f => f.syms.splice(d.i, 1)), rminfo: d => ed(f => f.info.splice(d.i, 1)), big: d => ed(f => f.syms[d.i].k = Math.min(1.8, f.syms[d.i].k * 1.15)), small: d => ed(f => f.syms[d.i].k = Math.max(.35, f.syms[d.i].k / 1.15)),
+  road: () => ed(f => (f.drawn = true) && f.roads.push({ a: [90, -90, 45, -45, 135].find(a => !f.roads.some(r => Math.abs(r.a - a) < 20) && Math.abs(f.exit - a) > 20) ?? 20, dirt: false })), ballr: () => ed(f => f.ball = null),
+  rmroad: d => ed(f => { f.drawn = true; f.roads.splice(d.i, 1); }), rmsym: d => ed(f => f.syms.splice(d.i, 1)), rminfo: d => ed(f => f.info.splice(d.i, 1)), big: d => ed(f => f.syms[d.i].k = Math.min(1.8, f.syms[d.i].k * 1.15)), small: d => ed(f => f.syms[d.i].k = Math.max(.35, f.syms[d.i].k / 1.15)),
   idir: d => ed(f => { const s = f.info[d.i]; s.dir = { R: 'L', L: 'U', U: 'R' }[s.dir]; }), ix: d => ed(f => f.info[d.i].x = !f.info[d.i].x), icol: d => ed(f => { const s = f.info[d.i]; s.c = { w: 'b', b: 'g', g: 'n', n: 'w' }[s.c || 'w']; }),
   logo: () => pick('image/*', file => { const m = new Image(); m.onload = () => { const k = Math.min(1, 500 / Math.max(m.width, m.height)), c = document.createElement('canvas'); c.width = m.width * k; c.height = m.height * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height); S.logo = c.toDataURL('image/png'); save(); viewCfg(); }; m.src = URL.createObjectURL(file); }), nologo: () => { S.logo = null; save(); viewCfg(); },
   bak: () => { const o = { ...S, photoData: {} }; [...S.photos, ...S.figs.flatMap(f => f.info.filter(i => i.k === 'img'))].forEach(p => { if (PH[p.id]) o.photoData[p.id] = PH[p.id]; }); dl(safe(S.name) + '.roadbook.json', JSON.stringify(o), 'application/json'); }, gpx: () => dl(safe(S.name) + '.gpx', gpx(S), 'application/gpx+xml'),
   med: startMed, medgo: () => { const a = num($('#k1').value), b = num($('#k2').value); if (a && b) { const k = b / a; if (k < .9 || k > 1.1) return toast('A diferença da aferição é maior do que 10 %. Confirma os valores.'); M.k = S.k = k; } if (!SRC.last || performance.now() - SRC.last.at > 6000) toast('Sem sinal: podes escrever as distâncias da sonda à mão.'); M.run = true; M.o = { v: 0, p: null }; M.log = []; M.i = 1; save(); viewMed(); }, medout: () => { saveNow(); M = null; tab = 'figs'; go('stage'); },
+  shift: async () => {
+    const f = F0(figId), U = used(), L = U.slice(U.indexOf(f)).filter(x => x.m != null), r = await dialog('Acertar distâncias', `<p>Muda as ${L.length} figuras já medidas, desta para a frente. Para tirar metros, escreve com sinal menos.</p><label for="sh">Metros</label><input id="sh" inputmode="text" value="${f.extra && f.m == null ? f.extra : ''}">`, [['Aplicar', 'p'], ['Cancelar']]);
+    if (r.i) return; const x = num(r.val); if (!x) return toast('Escreve quantos metros, por exemplo 20 ou -20.');
+    const p = U.slice(0, U.indexOf(f)).reverse().find(q => q.m != null); if (p && L[0].m + x <= p.m) return toast('Assim esta figura ficava antes da anterior. Não mudei nada.');
+    const old = L.map(q => q.m); L.forEach(q => q.m = Math.round((q.m + x) * 10) / 10); save(); viewFig(); toast(`${x > 0 ? 'Somei' : 'Tirei'} ${Math.abs(x)} m a ${L.length} figuras.`, 'Desfazer', () => { L.forEach((q, i) => q.m = old[i]); save(); if (V === 'fig') viewFig(); else if (V === 'stage') viewStage(); }, 10000);
+  },
   medit: () => { figId = used()[M.i].id; go('fig'); },
   mprev: () => { M.i--; viewMed(); }, mnext: () => { M.i++; viewMed(); },
   mrec: async () => { const f = used()[M.i], l = SRC.last; if (!l || performance.now() - l.at > 6000) return typeDist(f, ''); if (f.lat && hav(f, l) > 60 + Math.min(l.acc, 40)) { const r = await dialog('Confirma a figura', `<p>Estás a cerca de ${Math.round(hav(f, l) / 10) * 10} m do sítio desta figura no mapa.</p>`, [['Gravar na mesma', 'p'], ['Cancelar']]); if (r.i) return; } medSet(f, Math.round(M.o.v * M.k / 10) * 10); },
@@ -960,15 +1087,15 @@ document.addEventListener('input', e => {
   if (!f || t.closest('.dlg')) return;
   if (t.id === 'em') { const x = num(t.value); f.m = x == null ? null : Math.round(x * 100) * 10; const w = x == null ? '' : checkM(f, f.m); $('#emw').innerHTML = w ? `<div class="warn">${esc(w)} Confirma se está certo.</div>` : ''; return save(); }
   if (t.id === 'ev') f.speed = t.value.trim() || null; else if (t.id === 'et') f.text = t.value; else if (t.id === 'eh') { f.head = t.value; f.headEdited = true; }
-  else if (t.id === 'shp') f.sch = !t.checked; else if (t.id === 'ex') { f.exit = +t.value; $('#exv').textContent = f.exit + '°'; if (f.px) { f.sch = true; $('#shp').checked = false; } } else if (d.road) { f.roads[d.road].a = +t.value; delete f.roads[d.road].p; } else if (d.dirt) { f.roads[d.dirt].dirt = t.checked; f.roads[d.dirt].sure = true; }
+  else if (t.id === 'shp') f.sch = !t.checked; else if (t.id === 'ex') { f.drawn = true; f.exit = +t.value; $('#exv').textContent = f.exit + '°'; if (f.px) { f.sch = true; $('#shp').checked = false; } } else if (d.road) { f.drawn = true; f.roads[d.road].a = +t.value; delete f.roads[d.road].p; } else if (d.dirt) { f.drawn = true; f.roads[d.dirt].dirt = t.checked; f.roads[d.dirt].sure = true; }
   else if (d.st) f.syms[d.st].t = t.value; else if (d.it) f.info[d.it].t = t.value;
-  else if (t.id === 'ed') f.detour = +t.value;
+  else if (t.id === 'ed') { f.drawn = true; f.detour = +t.value; }
   else if (t.id === 'ea') { f.banner = t.value; f.text = t.value ? `${t.value === 'i' ? 'INÍCIO' : 'FIM'} DO\nKM DE AFERIÇÃO` : ''; }
-  else if (d.k) { if (d.k === 'round') f.kind = t.checked ? 'round' : 'cross'; else f[d.k] = t.checked; if (d.k === 'noArrow') lists(); } else return;
+  else if (d.k) { if (d.k === 'round') { f.drawn = true; f.kind = t.checked ? 'round' : 'cross'; } else f[d.k] = t.checked; if (d.k === 'noArrow') lists(); } else return;
   f.edited = true; save(); paintFig();
 });
 /* botão retroceder do telemóvel: volta um ecrã, nunca fecha a meio de uma gravação */
-history.pushState(1, ''); addEventListener('popstate', () => { history.pushState(1, ''); if (document.querySelector('.dlg')) { const b = [...document.querySelectorAll('.dlg [data-i]')].pop(); return b && b.click(); } if (V === 'rec' && S.recording) return toast('Estás a gravar. Para acabar, carrega em Fim.'); if (V === 'med' && M.run) return toast('Estás a medir. Para acabar, carrega em Sair.'); if (V === 'fig' || V === 'list' || V === 'cfg') A.back(); else if (V !== 'home') go('home'); });
+history.pushState(1, ''); addEventListener('popstate', () => { history.pushState(1, ''); if (document.querySelector('.dlg')) { const b = document.querySelector('.dlg [data-x]') || [...document.querySelectorAll('.dlg [data-i]')].pop(); return b && b.click(); } if (V === 'rec' && S.recording) return toast('Estás a gravar. Para acabar, carrega em Fim.'); if (V === 'med' && M.run) return toast('Estás a medir. Para acabar, carrega em Sair.'); if (V === 'fig' || V === 'list' || V === 'cfg') A.back(); else if (V !== 'home') go('home'); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => { });
 navigator.storage?.persist?.();
 viewHome();
