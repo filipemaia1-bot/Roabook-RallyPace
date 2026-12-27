@@ -40,6 +40,7 @@ h2{font:700 20px/1.2 var(--cond);margin:22px 0 8px}p{margin:6px 0 10px}.m{color:
 .fot{display:flex;gap:8px;overflow-x:auto}.fot img{height:150px;border-radius:6px}
 .bar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:6;justify-content:center}.bar button{flex:1;max-width:360px}
 .toast.up{bottom:auto;top:calc(8px + env(safe-area-inset-top))}
+.crp{flex:1;min-height:0;padding:0!important;position:relative;justify-content:center;align-items:center;touch-action:none;overflow:hidden}.crp img{max-width:100%;max-height:100%;user-select:none;pointer-events:none}.crp i{position:absolute;border:3px solid var(--yel);box-shadow:0 0 0 999px #0007;pointer-events:none}
 /* folha A4 */
 .shw{overflow:hidden;margin:0 0 14px;box-shadow:0 1px 6px #0003}
 .sheet{width:210mm;height:296mm;background:#fff;color:#000;padding:9mm 10mm 6mm;font-family:var(--cond);transform-origin:0 0;position:relative;overflow:hidden}
@@ -177,6 +178,19 @@ function walk(g, from, e, len, inside) {
     prev = id; a = b; id = nx[0].to;
   }
 }
+/* forma real da estrada no mapa: linha com len metros a partir do cruzamento; 'pick' escolhe o ramo quando há outro cruzamento pelo caminho */
+function road(g, from, e, len, pick) {
+  const out = [g.nodes.get(from)]; let prev = from, id = e.to, left = len, guard = 0;
+  while (guard++ < 60) {
+    const a = out[out.length - 1], b = g.nodes.get(id), s = hav(a, b);
+    if (s >= left) { const t = left / s; out.push({ lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t }); break; }
+    out.push(b); left -= s;
+    const nx = (g.adj.get(id) || []).filter(x => x.to !== prev); if (!nx.length) break;
+    const h = bearing(a, b), nn = nx.length === 1 ? nx[0] : nx.map(x => ({ x, c: pick ? pick(g.nodes.get(x.to), len - left, x) : adiff(bearing(b, g.nodes.get(x.to)), h) })).sort((p, q) => p.c - q.c)[0].x;
+    prev = id; id = nn.to;
+  }
+  return out;
+}
 const label = t => t.ref || t.name || '';
 const snap = r => { for (const s of [0, 90, -90, 45, -45]) if (Math.abs(r - s) <= 8) return s; return Math.round(r / 5) * 5; };
 
@@ -187,7 +201,7 @@ function branchOf(e, brg) {
 
 function buildFigures(pts, osm) {
   const total = measure(pts), figs = [];
-  if (!osm) return turnsOnly(pts);
+  if (!osm) { const f = turnsOnly(pts); safetyNet(f, pts, null); return place(f.sort((a, b) => a.d - b.d), pts); }
   const g = graph(osm);
 
   /* rotundas */
@@ -219,9 +233,9 @@ function buildFigures(pts, osm) {
       const inB = bearing(c, at(pts, d0 - 18)), outB = bearing(c, at(pts, d1 + 18));
       const near = (b, skip) => arms.filter(a => a !== skip).sort((x, y) => adiff(x.brg, b) - adiff(y.brg, b))[0];
       const ent = near(inB), ex = near(outB, adiff(inB, outB) > 25 ? ent : null);
-      if (!ent || !ex || adiff(ent.brg, inB) > 45 || adiff(ex.brg, outB) > 45) return;
-      const rel = b => norm(b - (ent.brg + 180));
-      const f = mk('round', d0, rel(ex.brg), arms.filter(a => a !== ent && a !== ex).map(a => ({ ...a, rel: rel(a.brg) })), ex, ent);
+      const okI = ent && adiff(ent.brg, inB) <= 45, okO = ex && adiff(ex.brg, outB) <= 45, eb = okI ? ent.brg : inB, xb = okO ? ex.brg : outB;
+      const rel = b => norm(b - (eb + 180));
+      const f = mk('round', d0, rel(xb), arms.filter(a => a !== ent && a !== ex).map(a => ({ ...a, rel: rel(a.brg) })), ex, ent);
       f.level = 'must'; f.why = 'Rotunda'; f.syms.push({ s: 'yield', x: 113, y: 84, k: .5 });
       figs.push(f); roundZones.push({ c, R, d0, d1 });
     });
@@ -253,11 +267,11 @@ function buildFigures(pts, osm) {
     inside.forEach(id => (g.adj.get(id) || []).forEach(e => {
       const q = walk(g, id, e, 28, inside); if (!q) return;
       if (q.short && q.short < 6) return;
-      const b = branchOf(e, G.length > 1 ? bearing(c, q) : bearing(g.nodes.get(id), q)); b.q = q; br.push(b);
+      const b = branchOf(e, G.length > 1 ? bearing(c, q) : bearing(g.nodes.get(id), q)); b.q = q; b.from = id; b.e = e; br.push(b);
     }));
-    const half = (G[G.length - 1].d - G[0].d) / 2 + 26, A = at(pts, d - half), B = at(pts, d + half);
-    const pick = (P, skip) => br.filter(b => b !== skip).map(b => ({ b, e: hav(b.q, P) })).sort((x, y) => x.e - y.e)[0];
-    const en = pick(A), ex = en && pick(B, en.b);
+    const gap = (G[G.length - 1].d - G[0].d) / 2;
+    const pick = (sg, skip) => br.filter(b => b !== skip).map(b => ({ b, e: hav(b.q, at(pts, d + sg * (gap + (b.q.short || 28)))) })).sort((x, y) => x.e - y.e)[0];
+    const en = pick(-1), ex = en && pick(1, en.b);
     if (!en || !ex || en.e > 20 || ex.e > 20) return null;
     const rel = b => norm(b.brg - (en.b.brg + 180)), exR = rel(ex.b);
     let oth = br.filter(b => b !== en.b && b !== ex.b).map(b => ({ ...b, rel: rel(b) }));
@@ -266,6 +280,7 @@ function buildFigures(pts, osm) {
     if (!oth.length) return null;
     const f = mk(G.some(h => h.mini) ? 'round' : 'cross', d, exR, oth, ex.b, en.b);
     classify(f, exR, oth, ex.b, en.b);
+    if (f.kind === 'cross') shape(f, g, pts, d, gap, c, en.b, ex.b, oth, inside);
     if (f.kind === 'round') { f.level = 'must'; f.why = 'Rotunda pequena'; }
     return f;
   };
@@ -298,12 +313,32 @@ function buildFigures(pts, osm) {
   });
   g.nodes.forEach(n => { if (n.tags && n.tags.railway === 'level_crossing') passes(pts, n, 10).forEach(p => sup(p.d, 'rail', 'Passagem de nível')); });
   g.fuel.forEach(n => passes(pts, n, 45).forEach(p => sup(p.d, 'fuel', 'Bomba de combustível', true)));
+  safetyNet(figs, pts, g, roundZones);
   return place(figs.sort((a, b) => a.d - b.d), pts);
 }
 /* cada figura guarda a sua posição e o rumo: base para o futuro roadbook digital */
 function place(figs, pts) {
   figs.forEach(f => { const p = at(pts, f.d); f.lat = +p.lat.toFixed(6); f.lon = +p.lon.toFixed(6); f.hdg = Math.round((bearing(at(pts, f.d - 25), at(pts, f.d - 2)) + 360) % 360); });
   return figs;
+}
+
+/* desenho pela forma real: coordenadas em metros, entrada por baixo, centro no cruzamento */
+function shape(f, g, pts, d, gap, c, en, ex, oth, inside) {
+  const LEN = 46, onTrack = sg => (p, _l, x) => { const q = passes(pts, p, 60).filter(z => (z.d - d) * sg > -5).sort((a, b) => a.dist - b.dist)[0]; return q ? q.dist : 99; };
+  const pe = road(g, en.from, en.e, LEN, onTrack(-1)), px = road(g, ex.from, ex.e, LEN, onTrack(1));
+  const far = pe[pe.length - 1], h = bearing(far, g.nodes.get(en.from)) * RAD, k = Math.cos(c.lat * RAD) * 111195;
+  const m = p => { const x = (p.lon - c.lon) * k, y = (p.lat - c.lat) * 111195; return [+(x * Math.cos(h) - y * Math.sin(h)).toFixed(1), +(-(x * Math.sin(h) + y * Math.cos(h))).toFixed(1)]; };
+  /* ligação por dentro, quando o cruzamento tem vários nós */
+  const via = [], used = new Set();
+  if (en.from !== ex.from) {
+    const D = new Map([[en.from, [0, null]]]), Q = [en.from];
+    while (Q.length) { Q.sort((a, b) => D.get(a)[0] - D.get(b)[0]); const u = Q.shift(); if (u === ex.from) break; for (const e of g.adj.get(u) || []) { const w = D.get(u)[0] + hav(g.nodes.get(u), g.nodes.get(e.to)); if (w < 90 && (!D.has(e.to) || w < D.get(e.to)[0])) { D.set(e.to, [w, u]); Q.push(e.to); } } }
+    for (let u = ex.from; u != null && D.has(u); u = D.get(u)[1]) { via.unshift(u); const v = D.get(u)[1]; if (v != null) used.add([u, v].sort().join()); }
+  }
+  f.px = [...pe.slice(1).reverse(), ...(via.length ? via.map(i => g.nodes.get(i)) : [g.nodes.get(en.from)]), ...px.slice(1)].map(m);
+  f.pi = [];
+  if (inside.size > 1) inside.forEach(u => (g.adj.get(u) || []).forEach(e => { if (!e.fwd) return; const L = road(g, u, e, 60, null); let i = 1, id = e.to, prev = u; const ids = [u, id]; while (!inside.has(id) && ids.length < 12) { const nx = (g.adj.get(id) || []).filter(x => x.to !== prev); if (nx.length !== 1) return; prev = id; id = nx[0].to; ids.push(id); } if (!inside.has(id) || used.has([ids[0], ids[1]].sort().join())) return; f.pi.push({ p: ids.map(i => m(g.nodes.get(i))), dirt: surface(e.w.tags || {}).dirt }); }));
+  f.roads.forEach((o, i) => { const b = oth[i]; o.p = road(g, b.from, b.e, LEN, null).map(m); });
 }
 
 function mk(kind, d, exRel, oth, ex, en) {
@@ -320,7 +355,83 @@ function classify(f, exR, oth, ex, en) {
   if (rival > mine) { f.level = 'must'; f.why = 'Sais da principal'; return; }
   if (turn >= 45) { f.level = 'must'; f.why = 'Mudança de direção'; return; }
   if (oth.some(o => !o.noEntry && o.rank >= 1 && o.rank >= ex.rank - 1 && Math.abs(o.rel) <= 60)) { f.level = 'doubt'; f.why = 'Pode haver dúvida: estradas parecidas'; return; }
+  const fork = oth.filter(o => Math.abs(o.rel) <= 80 && !o.noEntry);
+  if (en.rank <= 3 && ex.rank <= 3 && fork.length) { f.level = 'fork'; f.why = 'Bifurcação numa estrada secundária'; return; }
+  if (fork.some(o => Math.abs(o.rel) <= 50)) { f.level = 'doubt'; f.why = 'Bifurcação: segues pela principal'; return; }
   f.why = 'Sempre pela principal';
+}
+/* rede de segurança: o que o track mostra tem de ter figura, mesmo que o mapa falhe */
+function loops(pts) {
+  const total = pts[pts.length - 1].d, st = 4, H = [], out = [];
+  for (let d = 0; d <= total; d += st) H.push(bearing(at(pts, d - 7), at(pts, d + 7)));
+  const T = H.map((h, i) => i ? norm(h - H[i - 1]) : 0);
+  for (let i = 1; i < T.length; i++) {
+    let sum = 0, hit = 0;
+    for (let j = i; j < Math.min(T.length, i + 55); j++) { sum += T[j]; if (Math.abs(sum) >= 215) { hit = j; break; } }
+    if (!hit) continue;
+    /* começa onde a volta começa mesmo e acaba quando o carro endireita */
+    while (i < hit && Math.abs(T[i]) < 5) i++;
+    const sg = Math.sign(sum); while (hit + 1 < T.length && T[hit + 1] * sg > 5) hit++;
+    const d0 = i * st, d1 = hit * st; let ex = 0; for (let d = d0; d <= d1; d += 4) ex = Math.max(ex, hav(at(pts, d0), at(pts, d)));
+    if (ex > 12 && d0 > 8 && d1 < total - 8) out.push({ d0, d1, a: norm(bearing(at(pts, d1 + 4), at(pts, d1 + 26)) - bearing(at(pts, d0 - 26), at(pts, d0 - 4))) });
+    i = hit;
+  }
+  return out;
+}
+/* saiu e reentrou: a estrada segue direita no mapa, mas o track não foi por ela */
+function detours(pts, dist) {
+  const total = pts[pts.length - 1].d, out = [];
+  const lat = (A, B, p) => { const k = Math.cos(A.lat * RAD) * 111195, bx = (B.lon - A.lon) * k, by = (B.lat - A.lat) * 111195, px = (p.lon - A.lon) * k, py = (p.lat - A.lat) * 111195; return (px * by - py * bx) / (Math.hypot(bx, by) || 1); };
+  for (let d0 = 24; d0 < total - 60; d0 += 4) {
+    const A = at(pts, d0); if (dist(A) > 6) continue; let best = null;
+    for (let len = 32; len <= 130 && d0 + len < total - 20; len += 6) {
+      const B = at(pts, d0 + len), h = bearing(A, B), c = hav(A, B); if (c < 22 || dist(B) > 6) continue;
+      if (adiff(bearing(at(pts, d0 - 22), A), h) > 22 || adiff(bearing(B, at(pts, d0 + len + 20)), h) > 25) continue;
+      let mx = 0, dm = d0, pos = 0, neg = 0;
+      for (let q = d0; q <= d0 + len; q += 4) { const o = lat(A, B, at(pts, q)); if (Math.abs(o) > Math.abs(mx)) { mx = o; dm = q; } const t = norm(bearing(at(pts, q - 5), at(pts, q + 5)) - h); pos = Math.max(pos, t); neg = Math.min(neg, t); }
+      if (Math.abs(mx) < 7 || pos < 28 || neg > -28) continue;
+      let road = true; for (let q = 0; q <= c && road; q += 7) road = dist({ lat: A.lat + (B.lat - A.lat) * q / c, lon: A.lon + (B.lon - A.lon) * q / c }) < 5.5;
+      if (road && (!best || Math.abs(mx) > Math.abs(best.mx) + .7)) best = { d0, d1: d0 + len, mx, dm };
+    }
+    if (best) { let t = best.d0; const h = bearing(A, at(pts, best.d1)); while (t < best.dm && Math.abs(norm(bearing(at(pts, t - 3), at(pts, t + 7)) - h)) < 20) t += 2; out.push({ d: t, d1: best.d1, side: Math.sign(best.mx) }); d0 = best.d1; }
+  }
+  return out;
+}
+function safetyNet(figs, pts, g, zones = []) {
+  const inZone = d => zones.some(z => d > z.d0 - 12 && d < z.d1 + 25);
+  loops(pts).forEach(l => {
+    if (inZone(l.d0) || inZone(l.d1) || figs.some(f => f.level === 'must' && f.d > l.d0 - 25 && f.d < l.d1 + 10)) return;
+    const f = mk('round', l.d0, l.a, []); f.level = 'must'; f.why = 'Volta ou rotunda vista no track: confirma o desenho'; figs.push(f);
+  });
+  if (!g) return;
+  /* saídas para estradas que o mapa não tem (ou só tem como acesso privado) */
+  const total = pts[pts.length - 1].d, seg = [];
+  g.ways.forEach(w => { for (let i = 1; i < w.nodes.length; i++) { const a = g.nodes.get(w.nodes[i - 1]), b = g.nodes.get(w.nodes[i]); if (a && b) seg.push([a, b]); } });
+  const dist = p => { let m = 1e9; const kx = 111195 * Math.cos(p.lat * RAD), ky = 111195; for (const [a, b] of seg) { const ax = (a.lon - p.lon) * kx, ay = (a.lat - p.lat) * ky, dx = (b.lon - a.lon) * kx, dy = (b.lat - a.lat) * ky, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0; m = Math.min(m, Math.hypot(ax + dx * t, ay + dy * t)); } return m; }, far = p => dist(p) >= 14;
+  detours(pts, dist).forEach(t => {
+    if (inZone(t.d) || inZone(t.d1) || figs.some(f => f.level === 'must' && f.d > t.d - 20 && f.d < t.d1 + 10)) return;
+    const f = mk('cross', t.d, 0, []); f.detour = t.side; f.level = 'must'; f.why = 'Saíste da estrada e voltaste a entrar'; f.dEnd = t.d1;
+    for (let i = figs.length - 1; i >= 0; i--) { const o = figs[i]; if (o.kind !== 'mark' && o.d > t.d - 18 && o.d < t.d1 + 5) { o.roads.forEach(q => { if (Math.abs(q.a) > 25 && Math.sign(q.a) !== t.side) f.roads.push(q); }); figs.splice(i, 1); } }
+    figs.push(f);
+  });
+  let s0 = null;
+  for (let d = 0; d <= total; d += 5) {
+    const o = far(at(pts, d)); if (o && s0 == null) s0 = d;
+    if ((!o || d + 5 > total) && s0 != null) {
+      if (d - s0 >= 20) [[s0, -1], [d, 1]].forEach(([x, sg]) => {
+        if (x < 15 || x > total - 15 || inZone(x) || figs.some(f => f.dEnd && x > f.d - 20 && x < f.dEnd + 40) || figs.some(f => f.kind !== 'mark' && Math.abs(f.d - x) < 40)) return;
+        let best = { d: x, a: 0 }; for (let q = x - (sg < 0 ? 40 : 6); q <= x + (sg < 0 ? 6 : 40); q += 4) { if (q < 25 || q > total - 25) continue; const a = norm(bearing(at(pts, q + 5), at(pts, q + 22)) - bearing(at(pts, q - 22), at(pts, q - 5))); if (Math.abs(a) > Math.abs(best.a)) best = { d: q, a }; }
+        const f = mk('cross', best.d, best.a, Math.abs(best.a) > 25 ? [{ rel: sg < 0 ? 0 : norm(best.a + 180), dirt: false, sure: true, label: '' }] : []); f.level = 'must'; f.why = sg < 0 ? 'Saíste para uma estrada que não está no mapa: confirma o desenho' : 'Voltaste a uma estrada do mapa: confirma o desenho'; figs.push(f);
+      });
+      s0 = null;
+    }
+  }
+  const near = [...g.adj].filter(([, es]) => new Set(es.map(e => e.to)).size > 2).map(([id]) => g.nodes.get(id));
+  turnsOnly(pts).forEach(t => {
+    if (inZone(t.d) || figs.some(f => f.kind !== 'mark' && Math.abs(f.d - t.d) < 35)) return;
+    const p = at(pts, t.d); if (!near.some(n => hav(n, p) < 28)) return;
+    t.level = 'must'; t.why = 'Mudança de direção vista no track: confirma o desenho'; figs.push(t);
+  });
 }
 /* sem mapa: só pelas curvas apertadas do track */
 function turnsOnly(pts) {
@@ -404,17 +515,29 @@ function arrow(x, y, a, s = 1) {
   return F(`M${p(12, 0)}L${p(-4, 7.5)}L${p(-4, -7.5)}Z`);
 }
 /* célula Direcção: 200x110, entrada sempre por baixo */
+const smooth = P => { if (P.length < 3) return 'M' + P.map(pt).join('L'); let o = `M${pt(P[0])}`; for (let i = 1; i < P.length - 1; i++) { const a = P[i - 1], b = P[i], c = P[i + 1], r = (u, v) => { const l = Math.hypot(v[0] - u[0], v[1] - u[1]) || 1, k = Math.min(5, l / 2) / l; return [u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k]; }; o += `L${pt(r(b, a))}Q${pt(b)} ${pt(r(b, c))}`; } return o + `L${pt(P[P.length - 1])}`; };
 function drawFig(f, edit) {
   const cx = 100, cy = 58, out = [], R = f.kind === 'round' ? 12 : 0;
   const only = f.syms.length === 1 && f.kind === 'mark' && f.syms[0].x === 100 && !f.photoOnly;
   if (f.text && f.banner) { return `<rect width="200" height="110" fill="#ffee00"/>` + f.text.split('\n').map((t, i, a) => T(100, 60 + (i - (a.length - 1) / 2) * 24, 21, t, '#d41f1f')).join(''); }
   let head;
   if (f.exit == null) head = '';
-  f.roads.forEach(r => { const a = polar(cx, cy, r.a, R), b = polar(cx, cy, r.a, 44); out.push(L(`M${pt(a)}L${pt(b)}`, 1.5, '#111', r.dirt ? 'stroke-dasharray="4 3.5" stroke-linecap="butt"' : '')); });
+  const real = f.px && !f.sch && !R && !f.detour && !f.noArrow, xy = p => [cx + p[0], cy + p[1]];
+  if (real) (f.pi || []).forEach(q => out.push(L(smooth(q.p.map(xy)), 1.5, '#111', q.dirt ? 'stroke-dasharray="4 3.5" stroke-linecap="butt"' : '')));
+  f.roads.forEach(r => { if (real && r.p) return out.push(L(smooth(r.p.map(xy)), 1.5, '#111', r.dirt ? 'stroke-dasharray="4 3.5" stroke-linecap="butt"' : '')); const a = polar(cx, cy, r.a, R), b = polar(cx, cy, r.a, 44); out.push(L(`M${pt(a)}L${pt(b)}`, 1.5, '#111', r.dirt ? 'stroke-dasharray="4 3.5" stroke-linecap="butt"' : '')); });
   const shape = SYM[f.syms[0]?.s];
   if (!f.noArrow) {
     const ex = Math.max(-152, Math.min(152, f.exit));
-    if (R) {
+    if (real) {
+      const P = f.px.map(xy), e = P[P.length - 1]; let i = P.length - 2; while (i > 0 && Math.hypot(P[i][0] - e[0], P[i][1] - e[1]) < 7) i--;
+      const a = Math.atan2(e[0] - P[i][0], -(e[1] - P[i][1])) / RAD, end = polar(e[0], e[1], a + 180, 7);
+      out.push(L(smooth([...P.slice(0, i + 1), end]), 6.5, '#111', 'stroke-linecap="butt"'), arrow(end[0], end[1], a));
+    } else if (f.detour) {
+      const s = f.detour, bx = cx + s * 30;
+      out.unshift(L(`M${cx},106V14`, 1.5));
+      out.push(L(`M${cx},106V80C${cx},70 ${bx},76 ${bx},58C${bx},40 ${cx},46 ${cx},34V24`, 6.5, '#111', 'stroke-linecap="butt"'), arrow(cx, 22, 0));
+      if (R) out.push(`<circle cx="${bx - s * 4}" cy="58" r="9.5" fill="#fff" stroke="#111" stroke-width="3"/>`);
+    } else if (R) {
       const a = polar(cx, cy, ex, R), b = polar(cx, cy, ex, 38);
       out.push(L(`M${cx},106V${cy + R}M${pt(a)}L${pt(b)}`, 6.5, '#111', 'stroke-linecap="butt"'), arrow(...polar(cx, cy, ex, 38), ex), `<circle cx="${cx}" cy="${cy}" r="${R}" fill="#fff" stroke="#111" stroke-width="3"/>`);
     } else if (!f.roads.length && Math.abs(ex) > 12 || f.curve) {
@@ -428,12 +551,13 @@ function drawFig(f, edit) {
   f.syms.forEach((s, i) => out.push(`<g data-drag="s${i}">${edit ? `<circle cx="${s.x}" cy="${s.y}" r="${Math.max(16, 20 * s.k)}" fill="#000" fill-opacity=".001"/>` : ''}${sym(s.s, s.t, s.x, s.y, s.k)}</g>`));
   if (f.text) f.text.split('\n').forEach((t, i, a) => out.push(T(100, 104 - (a.length - 1 - i) * 12 + (f.noArrow ? 0 : 0), 11, t)));
   if (!f.noBall) {
-    const b = f.ball || defBall(f), an = f.noArrow ? [b.x - 11, b.y - 6] : (R ? [cx, cy + R + 2] : [cx, cy + 1]);
+    const b = f.ball || defBall(f), an = f.noArrow ? [b.x - 11, b.y - 6] : (f.detour ? [cx, 79] : R ? [cx, cy + R + 2] : [cx, cy + 1]);
     out.push(`<g data-drag="b">${edit ? `<circle cx="${b.x}" cy="${b.y}" r="17" fill="#d41f1f" fill-opacity=".1"/>` : ''}${L(`M${b.x},${b.y}L${an[0]},${an[1]}`, 1.6, '#e01212')}<circle cx="${b.x}" cy="${b.y}" r="4.6" fill="#e01212"/></g>`);
   }
   return out.join('');
 }
 function defBall(f) {
+  if (f.detour) return { x: 100 - f.detour * 15, y: 86 };
   if (f.kind === 'round') return { x: 115, y: 82 };
   const busy = a => [f.exit, ...f.roads.map(r => r.a)].some(r => Math.abs(norm(r - a)) < 30);
   for (const a of [125, -125, 45, -45, 90, -90]) if (!busy(a)) { const [x, y] = polar(100, 58, a, 17); return { x, y }; }
@@ -442,6 +566,7 @@ function defBall(f) {
 
 const SIGN = { w: ['#fff', '#111'], b: ['#1140c8', '#fff'], g: ['#0b7a3b', '#fff'], n: ['#6b3410', '#fff'] };
 function infoItem(it) {
+  if (it.k === 'img') { const r = Math.max(.2, Math.min(6, it.r || 1)), w = r > 1.9 ? 190 : 100 * r; return { w, h: w / r, svg: PH[it.id] ? `<image href="${esc(PH[it.id])}" width="${w}" height="${w / r}" preserveAspectRatio="none"/><rect width="${w}" height="${w / r}" fill="none" stroke="#111" stroke-width="1.2"/>` : '' }; }
   if (it.k === 'sym') return { w: 44, h: 44, svg: sym(it.s, it.t, 22, 22, 1) };
   const ls = String(it.t || '').split('\n'), w = Math.max(56, Math.min(128, Math.max(...ls.map(l => l.length)) * 6.6 + 16)), h = ls.length * 12 + 8;
   if (it.k === 'place') return { w: w + 8, h: h + 22, svg: `<path d="M1,1H${w + 7}V${h + 9}H1Z" fill="#fff" stroke="#111" stroke-width="1.8"/>` + ls.map((l, i) => T((w + 8) / 2, 18 + i * 13, 13, l)).join('') + `<path d="M${w / 2},${h + 9}V${h + 21}H${w / 2 + 8}V${h + 9}" fill="#fff" stroke="#111" stroke-width="1.6"/>` };
@@ -492,7 +617,7 @@ const del = (s, id) => tx(s, 'readwrite', st => st ? st.delete(id) : delete mem[
 const saveNow = () => S && put('stages', S).catch(() => toast('Não consegui guardar. O telemóvel pode estar sem espaço.'));
 const save = () => { clearTimeout(saveT); saveT = setTimeout(saveNow, 400); };
 const PH = {}; /* fotos em memória */
-async function loadPhotos(st) { for (const p of st.photos) if (!PH[p.id]) { const o = await get('photos', p.id); if (o) PH[p.id] = o.src; } }
+async function loadPhotos(st) { const ids = [...st.photos, ...st.figs.flatMap(f => f.info.filter(i => i.k === 'img'))]; for (const p of ids) if (!PH[p.id]) { const o = await get('photos', p.id); if (o) PH[p.id] = o.src; } }
 
 const newStage = name => ({ format: 'rallypace-roadbook', v: APPV, id: uid(), name, event: 'Regularity Experience Day', date: new Date().toLocaleDateString('pt-PT'), type: 'A', zone: 'cinza', after: 0, points: [], photos: [], figs: [], osm: null, ignored: [], cut: null, logo: null, recording: false, startPhoto: true });
 
@@ -566,18 +691,24 @@ function viewRec() {
   startSrc(recPoint); paintSrc(); recPaint();
 }
 async function takePhoto(done) {
-  const pos = SRC.last && performance.now() - SRC.last.at < 8000 ? { lat: SRC.last.lat, lon: SRC.last.lon } : S.points[S.points.length - 1];
+  const now = () => SRC.last && performance.now() - SRC.last.at < 8000 ? { lat: SRC.last.lat, lon: SRC.last.lon } : S.points[S.points.length - 1];
+  let pos = now();
   if (!pos) return toast('Ainda não há sinal GPS para marcar o sítio da foto.');
   const got = async src => { const p = { id: uid(), lat: pos.lat, lon: pos.lon, t: Date.now(), i: S.points.length - 1, tag: '' }; PH[p.id] = src; await put('photos', { id: p.id, src }).catch(() => toast('Não consegui guardar a foto. Falta espaço?')); S.photos.push(p); save(); done(p); };
-  const shrink = (el, w, h) => { const k = Math.min(1, 1280 / Math.max(w, h)), c = document.createElement('canvas'); c.width = w * k; c.height = h * k; c.getContext('2d').drawImage(el, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .72); };
-  let st = null; try { st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 } }, audio: false }); } catch { }
+  const shrink = (el, w, h) => { const k = Math.min(1, 1920 / Math.max(w, h)), c = document.createElement('canvas'); c.width = w * k; c.height = h * k; c.getContext('2d').drawImage(el, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .72); };
+  let st = null; try { st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false }); } catch { }
   if (st) {
     const e = document.createElement('div'); e.className = 'cam'; e.innerHTML = '<video autoplay playsinline muted></video><div><button data-x>Cancelar</button><button class="p" data-s>Tirar foto</button></div>'; document.body.append(e); const v = e.querySelector('video'); v.srcObject = st;
-    const stop = () => { st.getTracks().forEach(t => t.stop()); e.remove(); }; e.querySelector('[data-x]').onclick = stop; e.querySelector('[data-s]').onclick = () => { if (!v.videoWidth) return; const s = shrink(v, v.videoWidth, v.videoHeight); stop(); got(s); };
+    const stop = () => { st.getTracks().forEach(t => t.stop()); e.remove(); }; e.querySelector('[data-x]').onclick = stop; e.querySelector('[data-s]').onclick = () => { if (!v.videoWidth) return; pos = now() || pos; const s = shrink(v, v.videoWidth, v.videoHeight); stop(); got(s); };
   } else { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment'); i.onchange = () => { const f = i.files[0]; if (!f) return; const m = new Image(); m.onload = () => got(shrink(m, m.width, m.height)); m.src = URL.createObjectURL(f); }; i.click(); }
 }
 const TAGS = [['Placa', 'placa'], ['Marco', 'km'], ['Sinal', 'sinal'], ['Muro', 'wall'], ['Portão', 'gate'], ['Casa', 'house'], ['Poste', 'pole'], ['Outro', '']];
-async function askTag(p) { const r = await dialog('O que é?', '<p class="m">Serve só para já sair com o símbolo certo. Podes mudar em casa.</p>', TAGS.map(t => [t[0]])); p.tag = TAGS[r.i][1]; save(); }
+async function askTag(p) { const r = await dialog('O que é?', '<p class="m">Serve só para já sair com o símbolo certo. Podes mudar em casa.</p>', TAGS.map(t => [t[0]])); p.tag = TAGS[r.i][1];
+  if (p.tag === 'placa') { const x = await dialog('O que diz a placa?', '<p class="m">Podes deixar em branco e recortar a foto em casa.</p><textarea rows="2" aria-label="Texto da placa"></textarea>', [['← Esquerda'], ['Direita →', 'p'], ['Em frente']]); p.txt = x.val.trim(); p.dir = 'LRU'[x.i]; }
+  if (p.tag === 'sinal') p.sym = await palette(1) || 'lim';
+  save(); }
+/* põe na figura o que a etiqueta da foto diz */
+function tagInto(f, p) { if (p.tag === 'placa') f.info.push({ k: 'sign', dir: p.dir || 'R', t: p.txt || '?', c: 'w' }); else if (p.tag === 'sinal') f.info.push({ k: 'sym', s: p.sym || 'lim', t: p.sym ? SYM[p.sym][2] : '?' }); else if (p.tag) f.syms.push({ s: p.tag, x: p.tag === 'km' ? 60 : 142, y: 50, k: .95, t: SYM[p.tag][2] }); }
 async function restart() {
   const l = SRC.last; if (!l || performance.now() - l.at > 6000 || l.acc > 25) return toast('O sinal GPS está fraco. Espera um momento e tenta outra vez.');
   const P = S.points; measure(P); const op = restartOptions(P, l, Math.max(18, Math.min(30, l.acc * 2)));
@@ -602,16 +733,16 @@ async function makeFigs(useNet = true) {
   let fail = false;
   if (!S.osm && useNet) { toast('A ir buscar o mapa do OpenStreetMap…', null, null, 90000); try { S.osm = await fetchOsm(S.points); } catch { fail = true; } }
   const total = measure(S.points), auto = buildFigures(S.points, S.osm);
-  const keep = S.figs.filter(f => f.edited || f.m != null || f.fixed || f.photos.length || !f.auto);
-  auto.forEach(f => { if (keep.some(k => Math.abs(k.d - f.d) < 18) || S.ignored.some(d => Math.abs(d - f.d) < 15)) return; f.on = f.level === 'must'; keep.push(f); });
+  const keep = S.figs.filter(f => f.edited || f.m != null || f.fixed || (f.photos.length && f.why !== 'Foto') || (!f.auto && f.why !== 'Foto'));
+  auto.forEach(f => { const old = keep.find(k => k.auto && !k.edited && k.kind !== 'mark' && Math.abs(k.d - f.d) < 18); if (old) { ['kind', 'exit', 'roads', 'px', 'pi', 'detour', 'level', 'why', 'exitLabel'].forEach(x => { old[x] = f[x]; }); return; } if (keep.some(k => Math.abs(k.d - f.d) < 18) || S.ignored.some(d => Math.abs(d - f.d) < 15)) return; f.on = f.level === 'must' || f.level === 'fork'; keep.push(f); });
   if (!keep.some(f => f.fixed === 'start')) { const a = mk('mark', 0, 0, []), b = mk('mark', total, 0, []); a.fixed = 'start'; b.fixed = 'end'; a.m = 0; a.on = b.on = true; keep.push(a, b); }
   keep.find(f => f.fixed === 'end').d = total;
   S.photos.forEach(p => {
-    if (keep.some(f => f.photos.includes(p.id))) return; const ps = passes(S.points, p, 60), q = ps.sort((a, b) => Math.abs(a.i - p.i) - Math.abs(b.i - p.i))[0]; if (!q) return;
+    if (keep.some(f => f.photos.includes(p.id))) return; const at0 = S.points[p.i]; if (at0 && hav(at0, p) > 12 && hav(at0, p) < 150) { p.lat = at0.lat; p.lon = at0.lon; } const ps = passes(S.points, p, 60), q = ps.sort((a, b) => Math.abs(a.i - p.i) - Math.abs(b.i - p.i))[0]; if (!q) return;
     let f = keep.filter(f => Math.abs(f.d - q.d) < 25 && (f.kind !== 'mark' || f.fixed)).sort((a, b) => Math.abs(a.d - q.d) - Math.abs(b.d - q.d))[0];
     if (!f) { f = mk('mark', q.d, 0, []); f.auto = false; f.why = 'Foto'; keep.push(f); }
     f.on = true; f.photos.push(p.id);
-    if (p.tag === 'placa') f.info.push({ k: 'sign', dir: 'R', t: '?', c: 'w' }); else if (p.tag === 'sinal') f.info.push({ k: 'sym', s: 'lim', t: '?' }); else if (p.tag) f.syms.push({ s: p.tag, x: p.tag === 'km' ? 60 : 142, y: 50, k: .95, t: SYM[p.tag][2] });
+    tagInto(f, p);
   });
   S.figs = place(keep.sort((a, b) => a.d - b.d || (a.fixed === 'start' ? -1 : 1)), S.points); heads(); await saveNow();
   document.querySelectorAll('.toast').forEach(e => e.remove());
@@ -629,7 +760,7 @@ async function viewHome() {
   <p>Grava o troço na estrada. As mudanças de direção são desenhadas a partir do mapa.</p><button class="p" style="width:100%;min-height:68px;font-size:21px" data-a="new">Gravar troço</button>
   <div class="row" style="margin-top:8px"><button data-a="import">Abrir ficheiro</button><button data-a="demo">Ver exemplo</button></div>
   ${L.length ? `<h2>Os meus troços</h2>${L.map(s => `<div class="st"><div><b>${esc(s.name)}</b><span class="m">${TYPES[s.type][1]} · ${km(s.points.length ? s.points[s.points.length - 1].d || 0 : 0)} km · ${s.figs.filter(f => f.on).length} figuras${s.recording ? ' · <b class="no" style="display:inline;font-size:15px">gravação por acabar</b>' : ''}</span></div><button class="p s" data-a="open" data-id="${s.id}">Abrir</button><button class="t s" data-a="delst" data-id="${s.id}" aria-label="Apagar ${esc(s.name)}">Apagar</button></div>`).join('')}` : ''}
-  <p class="m" style="margin-top:22px">«Abrir ficheiro» aceita GPX (por exemplo, da RallyPace) e cópias desta app. Os troços ficam guardados só neste telemóvel.</p></main>`;
+  <p class="m" style="margin-top:22px">«Abrir ficheiro» aceita GPX (por exemplo, da RallyPace) e cópias desta app. Os troços ficam guardados só neste telemóvel. Versão 4.</p></main>`;
 }
 function openStage(s, t = 'figs') { S = s; measure(S.points); tab = t; V = 'stage'; loadPhotos(S).then(viewStage); }
 function viewStage() {
@@ -692,14 +823,15 @@ function closeUp(f) {
 }
 function viewFig() {
   const f = F0(figId); if (!f) return go('stage'); const U = used(), i = U.indexOf(f), D = distances(U);
-  app.innerHTML = `<header><button class="t" data-a="back">‹ Figuras</button><h1>Figura ${i + 1} de ${U.length}</h1><button class="t" data-a="prev" ${i < 1 ? 'disabled' : ''} aria-label="Figura anterior">◀</button><button class="t" data-a="next" ${i > U.length - 2 ? 'disabled' : ''} aria-label="Figura seguinte">▶</button></header><main>
+  app.innerHTML = `<header><button class="t" data-a="back">‹ ${M ? 'Medição' : 'Figuras'}</button><h1>Figura ${i + 1} de ${U.length}</h1><button class="t" data-a="prev" ${i < 1 ? 'disabled' : ''} aria-label="Figura anterior">◀</button><button class="t" data-a="next" ${i > U.length - 2 ? 'disabled' : ''} aria-label="Figura seguinte">▶</button></header><main>
   <div class="box" id="eb" style="margin-top:0"></div><p class="m">Arrasta a bola vermelha e os símbolos para o sítio certo.${f.why ? ' ' + esc(f.why) + '.' : ''}</p>
   ${f.roads.some(r => r.sure === false) ? '<div class="warn">O mapa não diz o piso de uma das estradas. Confirma em baixo se é terra.</div>' : ''}
   <div class="row"><div><label for="em">Distância total medida (km)</label><input id="em" inputmode="decimal" placeholder="≈ ${km(D[i])}" value="${f.m == null ? '' : km(f.m)}" ${f.fixed === 'start' ? 'disabled' : ''}></div><div><label for="ev">Média a partir daqui (km/h)</label><input id="ev" inputmode="decimal" value="${esc(f.speed || '')}"></div></div><div id="emw"></div>
-  <h2>Informação</h2><div class="box" id="ei" style="background:${zoneOf(f)};margin-top:0"></div><div id="il"></div><div class="wrap" style="margin-top:8px"><button class="s" data-a="isign">+ Placa de direção</button><button class="s" data-a="iplace">+ Localidade</button><button class="s" data-a="isym">+ Sinal ou símbolo</button><button class="s" data-a="itxt">+ Texto</button></div>
-  ${f.photos.length ? `<h2>Foto</h2><div class="fot">${f.photos.map(p => PH[p] ? `<img src="${PH[p]}" alt="Foto da figura">` : '').join('')}</div><label class="c"><input type="checkbox" data-k="photoInfo" ${f.photoInfo ? 'checked' : ''}>Imprimir a foto na coluna Informação</label>` : ''}
+  <h2>Informação</h2><div class="box" id="ei" style="background:${zoneOf(f)};margin-top:0"></div><div id="il"></div><div class="wrap" style="margin-top:8px"><button class="s" data-a="isign">+ Placa de direção</button><button class="s" data-a="iplace">+ Localidade</button><button class="s" data-a="isym">+ Sinal ou símbolo</button><button class="s" data-a="itxt">+ Texto</button><button class="s" data-a="ifoto">+ Foto de uma placa</button></div>
+  ${f.photos.length ? `<h2 id="fotos">Foto</h2><div class="fot">${f.photos.map(p => PH[p] ? `<img src="${PH[p]}" alt="Foto da figura">` : '').join('')}</div><div class="wrap" style="margin-top:8px">${f.photos.map((p, i) => PH[p] ? `<button class="p s" data-a="crop" data-p="${p}">Recortar a placa${f.photos.length > 1 ? ' da foto ' + (i + 1) : ''}</button>` : '').join('')}</div><label class="c"><input type="checkbox" data-k="photoInfo" ${f.photoInfo ? 'checked' : ''}>Imprimir a foto na coluna Informação</label>` : ''}
   <h2>Desenho</h2><div class="wrap"><button class="s" data-a="dsym">+ Símbolo no desenho</button><button class="s" data-a="road">+ Estrada</button><button class="s" data-a="ballr">Repor a bola</button></div><div id="dl"></div>
-  <label class="c"><input type="checkbox" data-k="round" ${f.kind === 'round' ? 'checked' : ''}>Rotunda</label><label class="c"><input type="checkbox" data-k="curve" ${f.curve ? 'checked' : ''}>Seta em curva</label><label class="c"><input type="checkbox" data-k="noArrow" ${f.noArrow ? 'checked' : ''}>Sem seta (só o símbolo)</label><label class="c"><input type="checkbox" data-k="noBall" ${f.noBall ? 'checked' : ''}>Sem bola vermelha</label>
+  ${f.px ? `<label class="c"><input type="checkbox" id="shp" ${f.sch ? '' : 'checked'}>Forma real, pelo mapa</label>` : ''}<label class="c"><input type="checkbox" data-k="round" ${f.kind === 'round' ? 'checked' : ''}>Rotunda</label><label class="c"><input type="checkbox" data-k="curve" ${f.curve ? 'checked' : ''}>Seta em curva</label><label class="c"><input type="checkbox" data-k="noArrow" ${f.noArrow ? 'checked' : ''}>Sem seta (só o símbolo)</label><label class="c"><input type="checkbox" data-k="noBall" ${f.noBall ? 'checked' : ''}>Sem bola vermelha</label>
+  <label for="ed">Sai da estrada e volta a entrar</label><select id="ed"><option value="0">Não</option><option value="1" ${f.detour === 1 ? 'selected' : ''}>Pela direita</option><option value="-1" ${f.detour === -1 ? 'selected' : ''}>Pela esquerda</option></select>
   <label for="et">Texto por baixo do desenho</label><input id="et" value="${esc(f.banner ? '' : f.text || '')}" placeholder="Ex.: LOMBAS" ${f.banner ? 'disabled' : ''}>
   <label for="ea">Quilómetro de aferição</label><select id="ea"><option value="">Não</option><option value="i" ${f.banner === 'i' ? 'selected' : ''}>Início (casa amarela)</option><option value="f" ${f.banner === 'f' ? 'selected' : ''}>Fim (casa amarela)</option></select>
   ${closeUp(f)}<div class="wrap" style="margin-top:20px"><button data-a="dup">Nova figura a seguir</button>${f.fixed ? '' : '<button class="r" data-a="rmfig">Tirar figura</button>'}</div></main>`;
@@ -709,9 +841,23 @@ function paintFig() { const f = F0(figId); $('#eb').innerHTML = svgFig(f, true);
 function lists() {
   const f = F0(figId);
   $('#dl').innerHTML = `${f.noArrow ? '' : `<div class="li"><label for="ex">A tua saída: <b id="exv">${f.exit}°</b></label><input id="ex" type="range" min="-170" max="170" step="5" value="${f.exit}"></div>`}` + f.roads.map((r, i) => `<div class="li"><label for="r${i}">Estrada ${i + 1}${r.label ? ' (' + esc(r.label) + ')' : ''}</label><input id="r${i}" data-road="${i}" type="range" min="-175" max="175" step="5" value="${r.a}"><div class="row"><label class="c"><input type="checkbox" data-dirt="${i}" ${r.dirt ? 'checked' : ''}>Terra (tracejado)</label><button class="s f0" data-a="rmroad" data-i="${i}">Tirar</button></div></div>`).join('') + f.syms.map((s, i) => `<div class="li row"><svg class="f0" viewBox="-22 -22 44 44" width="40" height="40" style="flex:none">${sym(s.s, s.t)}</svg>${SYM[s.s][2] !== undefined ? `<textarea rows="1" data-st="${i}" aria-label="Texto do símbolo">${esc(s.t || '')}</textarea>` : `<span>${SYM[s.s][0]}</span>`}<button class="s f0" data-a="big" data-i="${i}" aria-label="Aumentar">+</button><button class="s f0" data-a="small" data-i="${i}" aria-label="Diminuir">−</button><button class="s f0" data-a="rmsym" data-i="${i}">Tirar</button></div>`).join('');
-  $('#il').innerHTML = (f.fixed ? `<label for="eh">Cabeçalho</label><textarea id="eh" rows="4">${esc(f.head || '')}</textarea>` : '') + f.info.map((it, i) => it.k === 'sym' ? `<div class="li row"><svg viewBox="-22 -22 44 44" width="40" height="40" style="flex:none">${sym(it.s, it.t)}</svg>${SYM[it.s][2] !== undefined ? `<textarea rows="1" data-it="${i}" aria-label="Texto do sinal">${esc(it.t || '')}</textarea>` : `<span>${SYM[it.s][0]}</span>`}<button class="s f0" data-a="rminfo" data-i="${i}">Tirar</button></div>` : `<div class="li"><textarea rows="${Math.min(3, String(it.t).split('\n').length)}" data-it="${i}" aria-label="Texto">${esc(it.t)}</textarea><div class="wrap" style="margin-top:6px">${it.k === 'sign' ? `<button class="s" data-a="idir" data-i="${i}">${{ R: 'Direita →', L: '← Esquerda', U: 'Em frente' }[it.dir]}</button><button class="s ${it.x ? 'p' : ''}" data-a="ix" data-i="${i}" aria-pressed="${!!it.x}">Riscada</button><button class="s" data-a="icol" data-i="${i}">${{ w: 'Branca', b: 'Azul', g: 'Verde', n: 'Castanha' }[it.c || 'w']}</button>` : ''}<button class="s" data-a="rminfo" data-i="${i}">Tirar</button></div></div>`).join('');
+  $('#il').innerHTML = (f.fixed ? `<label for="eh">Cabeçalho</label><textarea id="eh" rows="4">${esc(f.head || '')}</textarea>` : '') + f.info.map((it, i) => it.k === 'img' ? `<div class="li row"><img src="${PH[it.id] || ''}" alt="Placa recortada" style="max-height:60px;max-width:60%;flex:none;width:auto"><span></span><button class="s f0" data-a="rminfo" data-i="${i}">Tirar</button></div>` : it.k === 'sym' ? `<div class="li row"><svg viewBox="-22 -22 44 44" width="40" height="40" style="flex:none">${sym(it.s, it.t)}</svg>${SYM[it.s][2] !== undefined ? `<textarea rows="1" data-it="${i}" aria-label="Texto do sinal">${esc(it.t || '')}</textarea>` : `<span>${SYM[it.s][0]}</span>`}<button class="s f0" data-a="rminfo" data-i="${i}">Tirar</button></div>` : `<div class="li"><textarea rows="${Math.min(3, String(it.t).split('\n').length)}" data-it="${i}" aria-label="Texto">${esc(it.t)}</textarea><div class="wrap" style="margin-top:6px">${it.k === 'sign' ? `<button class="s" data-a="idir" data-i="${i}">${{ R: 'Direita →', L: '← Esquerda', U: 'Em frente' }[it.dir]}</button><button class="s ${it.x ? 'p' : ''}" data-a="ix" data-i="${i}" aria-pressed="${!!it.x}">Riscada</button><button class="s" data-a="icol" data-i="${i}">${{ w: 'Branca', b: 'Azul', g: 'Verde', n: 'Castanha' }[it.c || 'w']}</button>` : ''}<button class="s" data-a="rminfo" data-i="${i}">Tirar</button></div></div>`).join('');
 }
 async function palette(info) { const ks = Object.keys(SYM); const r = await dialog('Escolhe o símbolo', `<div class="pal">${ks.map((k, i) => `<button data-i="${i}"><svg viewBox="-24 -24 48 48">${sym(k, SYM[k][2])}</svg>${SYM[k][0]}</button>`).join('')}</div>`, []).catch(() => null); return r && ks[r.i]; }
+/* recortar a placa da foto, com o dedo */
+function crop(src) {
+  return new Promise(ok => {
+    const e = document.createElement('div'); e.className = 'cam'; e.innerHTML = '<p style="color:#fff;margin:0;padding:12px;text-align:center">Passa o dedo de um canto ao outro da placa</p><div class="crp"><img alt="Foto a recortar"><i hidden></i></div><div><button data-x>Cancelar</button><button class="p" data-s disabled>Usar recorte</button></div>'; document.body.append(e);
+    const im = e.querySelector('img'), bx = e.querySelector('i'), w = e.querySelector('.crp'), sv = e.querySelector('[data-s]'); let a = null, r = null; im.src = src; im.draggable = false;
+    const at2 = v => { const b = im.getBoundingClientRect(); return [Math.max(0, Math.min(1, (v.clientX - b.left) / b.width)), Math.max(0, Math.min(1, (v.clientY - b.top) / b.height))]; };
+    w.onpointerdown = v => { v.preventDefault(); w.setPointerCapture(v.pointerId); a = at2(v); };
+    w.onpointermove = v => { if (!a) return; const p = at2(v), b = im.getBoundingClientRect(), o = w.getBoundingClientRect(); r = [Math.min(a[0], p[0]), Math.min(a[1], p[1]), Math.abs(a[0] - p[0]), Math.abs(a[1] - p[1])]; bx.hidden = false; Object.assign(bx.style, { left: b.left - o.left + r[0] * b.width + 'px', top: b.top - o.top + r[1] * b.height + 'px', width: r[2] * b.width + 'px', height: r[3] * b.height + 'px' }); sv.disabled = r[2] * b.width < 14 || r[3] * b.height < 10; };
+    w.onpointerup = w.onpointercancel = () => a = null;
+    e.querySelector('[data-x]').onclick = () => { e.remove(); ok(null); };
+    sv.onclick = () => { const W = im.naturalWidth, H = im.naturalHeight, sw = r[2] * W, sh = r[3] * H, k = Math.max(1, Math.min(3, 500 / sw)), cv = document.createElement('canvas'); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k); const x = cv.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, r[0] * W, r[1] * H, sw, sh, 0, 0, cv.width, cv.height); e.remove(); ok({ src: cv.toDataURL('image/jpeg', .85), r: sw / sh }); };
+  });
+}
+async function cropInto(f, pid) { if (!PH[pid]) return; const c = await crop(PH[pid]); if (!c) return; const id = uid(); PH[id] = c.src; await put('photos', { id, src: c.src }).catch(() => toast('Não consegui guardar o recorte.')); const i = f.info.findIndex(x => x.k === 'sign' && x.t === '?' || x.k === 'sym' && x.t === '?'), it = { k: 'img', id, r: +c.r.toFixed(3) }; i >= 0 ? f.info[i] = it : f.info.push(it); f.edited = true; save(); if (V === 'fig') viewFig(); }
 let drag = null;
 document.addEventListener('pointerdown', e => { const g = e.target.closest('#eb [data-drag]'); if (!g) return; e.preventDefault(); drag = g.dataset.drag; });
 document.addEventListener('pointermove', e => { if (!drag) return; const sv = $('#eb svg'); if (!sv) return drag = null; const b = sv.getBoundingClientRect(), x = Math.max(8, Math.min(192, (e.clientX - b.left) / b.width * 200)), y = Math.max(8, Math.min(102, (e.clientY - b.top) / b.height * 110)), f = F0(figId); if (drag === 'b') f.ball = { x: Math.round(x), y: Math.round(y) }; else Object.assign(f.syms[+drag.slice(1)], { x: Math.round(x), y: Math.round(y) }); f.edited = true; paintFig(); });
@@ -742,7 +888,7 @@ function viewMed() {
   ${!M.run ? `<p class="m" style="text-align:center">Se já fizeste o quilómetro de aferição, escreve aqui o que a app marcou e o valor oficial.</p><div class="row"><div><label style="color:#aab3bd" for="k1">A app marcou (km)</label><input id="k1" style="color:#111" inputmode="decimal"></div><div><label style="color:#aab3bd" for="k2">Valor oficial (km)</label><input id="k2" style="color:#111" inputmode="decimal"></div></div><p class="m" style="text-align:center">Correção atual: ${(M.k * 1000).toFixed(1).replace('.', ',')} m por km</p><button class="p b1" data-a="medgo">Partida: pôr a zero</button>` : fim ? `<p style="text-align:center;font-size:20px">Chegaste ao fim do troço. ${U.filter(x => x.m == null).length ? U.filter(x => x.m == null).length + ' figuras ficaram por medir.' : 'Está tudo medido.'}</p><button class="p b1" data-a="medout">Ver o roadbook</button>` : `
   <div class="row" style="align-items:center"><button class="s f0" data-a="mprev" ${M.i < 2 ? 'disabled' : ''} aria-label="Figura anterior">◀</button><div style="text-align:center"><b>Figura ${M.i + 1} de ${U.length}</b><div id="mnx" class="m">≈ ${km(distances(U)[M.i])} km</div></div><button class="s f0" data-a="mnext" aria-label="Saltar para a figura seguinte">▶</button></div>
   <div style="background:#fff;display:grid;grid-template-columns:1fr 1fr">${svgFig(f)}<div style="border-left:1px solid #111;background:${zoneOf(f)}">${infoCell(f)}</div></div>${f.m != null ? `<p class="src ok">Gravada: ${km(f.m)} km</p>` : ''}
-  <button class="p b1" data-a="mrec">Gravar distância</button><button style="min-height:64px" data-a="mtype">Escrever distância (sonda)</button><div class="row"><button class="s" data-a="mnew">+ Figura aqui</button><button class="s" data-a="mre">Recomeçar daqui</button></div>`}</div>`;
+  <button class="p b1" data-a="mrec">Gravar distância</button><button style="min-height:64px" data-a="mtype">Escrever distância (sonda)</button><button class="s" data-a="medit">Editar esta figura (placa, sinal, média)</button><div class="row"><button class="s" data-a="mnew">+ Figura aqui</button><button class="s" data-a="mre">Recomeçar daqui</button></div>`}</div>`;
   startSrc(medPoint); paintSrc();
 }
 async function medSet(f, m) { const w = checkM(f, m); if (w) { const r = await dialog(`Gravar ${km(m)} km?`, `<p>${esc(w)}</p>`, [['Gravar assim', 'p'], ['Corrigir']]); if (r.i) return; } f.m = m; save(); M.i = used().indexOf(f) + 1; viewMed(); toast(`Figura ${M.i}: ${km(m)} km`, 'Desfazer', () => { f.m = null; M.i = used().indexOf(f); save(); viewMed(); }, 5000); }
@@ -771,34 +917,36 @@ function go(v) { V = v; scrollTo(0, 0); ({ home: viewHome, stage: viewStage, fig
 
 /* ---- botões ---- */
 const A = {
-  home: () => { saveNow(); go('home'); }, back: () => { saveNow(); const y = go.y || 0; go('stage'); if (figId) scrollTo(0, y); figId = null; }, rb: rbConnect,
+  home: () => { saveNow(); go('home'); }, back: () => { saveNow(); if (M) { const i = used().findIndex(f => f.id === figId); if (i > 0) M.i = i; figId = null; return go('med'); } const y = go.y || 0; go('stage'); if (figId) scrollTo(0, y); figId = null; }, rb: rbConnect,
   new: async () => { const r = await dialog('Novo troço', '<label for="nn">Nome</label><input id="nn" placeholder="Ex.: Arga de Cima">', [['Continuar', 'p'], ['Cancelar']]); if (r.i) return; S = newStage(r.val.trim() || 'Troço ' + new Date().toLocaleString('pt-PT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })); S.ts = Date.now(); live = { v: 0, p: null }; go('rec'); },
   begin: () => { const l = SRC.last; if (!l || performance.now() - l.at > 6000) return toast('Ainda não há sinal GPS. Espera um momento.'); if (l.acc > 30) return toast('O sinal ainda está fraco. Espera que fique verde.'); S.recording = true; live = { v: 0, p: null }; viewRec(); recPoint(l); saveNow(); },
   cancelrec: () => go('home'), photo: () => takePhoto(p => { recPaint(); askTag(p); }), restart, undo: undoCut,
   end: async () => { if (Date.now() - endArm > 4000) { endArm = Date.now(); $('#rend').textContent = 'Tocar outra vez'; setTimeout(() => { const e = $('#rend'); if (e) e.textContent = 'Fim'; }, 4000); return; } if (S.points.length < 5) return toast('O troço ainda é muito curto.'); const l = SRC.last; if (l && l.acc < 30 && hav(l, S.points[S.points.length - 1]) > .8) S.points.push({ lat: l.lat, lon: l.lon, t: l.t }); S.recording = false; stopSrc(); V = 'stage'; app.innerHTML = '<main><h2>A desenhar as figuras…</h2></main>'; await makeFigs(); tab = 'figs'; viewStage(); },
   open: async d => { const s = await get('stages', d.id); if (s.recording) { S = s; await loadPhotos(S); measure(S.points); live = { v: 0, p: null }; go('rec'); toast('A gravação foi interrompida aqui. Podes continuar ou carregar em Fim.'); } else openStage(s); },
-  delst: async d => { const s = await get('stages', d.id), r = await dialog(`Apagar «${s.name}»?`, '<p>O track, as figuras e as fotos são apagados deste telemóvel.</p>', [['Apagar', 'r'], ['Cancelar']]); if (r.i) return; for (const p of s.photos) await del('photos', p.id); await del('stages', d.id); viewHome(); },
+  delst: async d => { const s = await get('stages', d.id), r = await dialog(`Apagar «${s.name}»?`, '<p>O track, as figuras e as fotos são apagados deste telemóvel.</p>', [['Apagar', 'r'], ['Cancelar']]); if (r.i) return; for (const p of [...s.photos, ...s.figs.flatMap(f => f.info.filter(i => i.k === 'img'))]) await del('photos', p.id); await del('stages', d.id); viewHome(); },
   import: () => pick('', importFile), demo: async () => { S = newStage('Troço de exemplo'); S.id = 'exemplo'; S.ts = Date.now(); S.points = DEMO.pts.map(p => ({ lat: p[0], lon: p[1], t: 0 })); S.osm = DEMO.osm; await makeFigs(false); const s = S.figs[0]; s.speed = '45'; tab = 'figs'; V = 'stage'; scrollTo(0, 0); viewStage(); toast('Percurso simulado sobre estradas reais do OpenStreetMap, na Baviera.', null, null, 7000); },
   tab: d => { tab = d.t; scrollTo(0, 0); viewStage(); }, cfg: () => go('cfg'), osm: async () => { const o = S.osm; S.osm = null; toast('A ir buscar o mapa…', null, null, 90000); try { S.osm = await fetchOsm(S.points); } catch { S.osm = o; return toast('Não consegui chegar ao mapa. Confirma a internet e tenta outra vez.'); } await makeFigs(false); viewStage(); toast('Mapa atualizado. O que corrigiste ficou como estava.'); },
   fig: d => { go.y = scrollY; figId = d.id; go('fig'); }, use: d => { const f = F0(d.id); f.on = f.edited = true; save(); viewStage(); }, ign: d => { const f = F0(d.id); S.ignored.push(f.d); S.figs = S.figs.filter(x => x !== f); save(); viewStage(); toast('Sugestão tirada.', 'Desfazer', () => { S.figs.push(f); S.figs.sort((a, b) => a.d - b.d); S.ignored.pop(); save(); viewStage(); }); },
   showall: () => { showAll = !showAll; viewStage(); }, ditlist: () => { figId = null; go('list'); },
   addfig: async () => { const T0 = S.points[S.points.length - 1].d, r = await dialog('Nova figura', `<label for="nf">A quantos km da partida? (0 a ${km(T0)})</label><input id="nf" inputmode="decimal">`, [['Criar', 'p'], ['Cancelar']]); if (r.i) return; const x = num(r.val); if (x == null || x < 0 || x * 1000 > T0) return toast('Esse quilómetro fica fora do troço.'); addAt(x * 1000); },
   dup: () => { const f = F0(figId), U = used(), n = U[U.indexOf(f) + 1]; addAt(n ? (f.d + n.d) / 2 : f.d - 5); },
-  rmfig: () => { const f = F0(figId); f.on = false; S.figs = S.figs.filter(x => x !== f); S.ignored.push(f.d); save(); A.back(); toast('Figura tirada.', 'Desfazer', () => { f.on = true; S.figs.push(f); S.figs.sort((a, b) => a.d - b.d); S.ignored.pop(); save(); viewStage(); }); },
+  rmfig: () => { const f = F0(figId); f.on = false; S.figs = S.figs.filter(x => x !== f); S.ignored.push(f.d); save(); A.back(); toast('Figura tirada.', 'Desfazer', () => { f.on = true; S.figs.push(f); S.figs.sort((a, b) => a.d - b.d); S.ignored.pop(); save(); M ? viewMed() : viewStage(); }); },
   prev: () => { const U = used(); figId = U[U.indexOf(F0(figId)) - 1].id; viewFig(); scrollTo(0, 0); }, next: () => { const U = used(); figId = U[U.indexOf(F0(figId)) + 1].id; viewFig(); scrollTo(0, 0); },
   zin: () => tabMap.zoom(.6), zout: () => tabMap.zoom(1.6), zall: () => tabMap.zoom(0), mode: d => { sheetMode = d.m; viewStage(); }, print: doPrint,
   isign: () => ed(f => f.info.push({ k: 'sign', dir: f.exit < -20 ? 'L' : 'R', t: f.exitLabel || 'Localidade', c: 'w' })), iplace: () => ed(f => f.info.push({ k: 'place', t: 'Localidade' })), itxt: () => ed(f => f.info.push({ k: 'txt', t: 'Texto' })),
   isym: async () => { const k = await palette(); if (k) ed(f => f.info.push({ k: 'sym', s: k, t: SYM[k][2] })); }, dsym: async () => { const k = await palette(); if (k) ed(f => f.syms.push({ s: k, x: 146, y: 50, k: .9, t: SYM[k][2] })); },
+  crop: d => cropInto(F0(figId), d.p), ifoto: () => { const f = F0(figId), i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment'); i.onchange = () => { const m = new Image(); m.onload = async () => { const k = Math.min(1, 1920 / Math.max(m.width, m.height)), c = document.createElement('canvas'); c.width = m.width * k; c.height = m.height * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height); const p = { id: uid(), lat: f.lat, lon: f.lon, t: Date.now(), i: S.points.findIndex(q => q.d >= f.d), tag: '' }; PH[p.id] = c.toDataURL('image/jpeg', .75); await put('photos', { id: p.id, src: PH[p.id] }); S.photos.push(p); f.photos.push(p.id); save(); cropInto(f, p.id); }; if (i.files[0]) m.src = URL.createObjectURL(i.files[0]); }; i.click(); },
   road: () => ed(f => f.roads.push({ a: [90, -90, 45, -45, 135].find(a => !f.roads.some(r => Math.abs(r.a - a) < 20) && Math.abs(f.exit - a) > 20) ?? 20, dirt: false })), ballr: () => ed(f => f.ball = null),
   rmroad: d => ed(f => f.roads.splice(d.i, 1)), rmsym: d => ed(f => f.syms.splice(d.i, 1)), rminfo: d => ed(f => f.info.splice(d.i, 1)), big: d => ed(f => f.syms[d.i].k = Math.min(1.8, f.syms[d.i].k * 1.15)), small: d => ed(f => f.syms[d.i].k = Math.max(.35, f.syms[d.i].k / 1.15)),
   idir: d => ed(f => { const s = f.info[d.i]; s.dir = { R: 'L', L: 'U', U: 'R' }[s.dir]; }), ix: d => ed(f => f.info[d.i].x = !f.info[d.i].x), icol: d => ed(f => { const s = f.info[d.i]; s.c = { w: 'b', b: 'g', g: 'n', n: 'w' }[s.c || 'w']; }),
   logo: () => pick('image/*', file => { const m = new Image(); m.onload = () => { const k = Math.min(1, 500 / Math.max(m.width, m.height)), c = document.createElement('canvas'); c.width = m.width * k; c.height = m.height * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height); S.logo = c.toDataURL('image/png'); save(); viewCfg(); }; m.src = URL.createObjectURL(file); }), nologo: () => { S.logo = null; save(); viewCfg(); },
-  bak: () => { const o = { ...S, photoData: {} }; S.photos.forEach(p => { if (PH[p.id]) o.photoData[p.id] = PH[p.id]; }); dl(safe(S.name) + '.roadbook.json', JSON.stringify(o), 'application/json'); }, gpx: () => dl(safe(S.name) + '.gpx', gpx(S), 'application/gpx+xml'),
+  bak: () => { const o = { ...S, photoData: {} }; [...S.photos, ...S.figs.flatMap(f => f.info.filter(i => i.k === 'img'))].forEach(p => { if (PH[p.id]) o.photoData[p.id] = PH[p.id]; }); dl(safe(S.name) + '.roadbook.json', JSON.stringify(o), 'application/json'); }, gpx: () => dl(safe(S.name) + '.gpx', gpx(S), 'application/gpx+xml'),
   med: startMed, medgo: () => { const a = num($('#k1').value), b = num($('#k2').value); if (a && b) { const k = b / a; if (k < .9 || k > 1.1) return toast('A diferença da aferição é maior do que 10 %. Confirma os valores.'); M.k = S.k = k; } if (!SRC.last || performance.now() - SRC.last.at > 6000) toast('Sem sinal: podes escrever as distâncias da sonda à mão.'); M.run = true; M.o = { v: 0, p: null }; M.log = []; M.i = 1; save(); viewMed(); }, medout: () => { saveNow(); M = null; tab = 'figs'; go('stage'); },
+  medit: () => { figId = used()[M.i].id; go('fig'); },
   mprev: () => { M.i--; viewMed(); }, mnext: () => { M.i++; viewMed(); },
   mrec: async () => { const f = used()[M.i], l = SRC.last; if (!l || performance.now() - l.at > 6000) return typeDist(f, ''); if (f.lat && hav(f, l) > 60 + Math.min(l.acc, 40)) { const r = await dialog('Confirma a figura', `<p>Estás a cerca de ${Math.round(hav(f, l) / 10) * 10} m do sítio desta figura no mapa.</p>`, [['Gravar na mesma', 'p'], ['Cancelar']]); if (r.i) return; } medSet(f, Math.round(M.o.v * M.k / 10) * 10); },
   mtype: () => typeDist(used()[M.i], M.o.v > 20 ? km(M.o.v * M.k) : ''),
-  mnew: () => { const l = SRC.last, q = l && passes(S.points, l, 40)[0]; const U = used(), a = U[M.i - 1], d = q ? q.d : (a.d + U[M.i].d) / 2, f = mk('mark', d, 0, []); f.on = f.edited = true; f.auto = false; if (l) f.m = Math.round(M.o.v * M.k / 10) * 10; S.figs.push(f); S.figs.sort((x, y) => x.d - y.d); place(S.figs, S.points); save(); M.i = used().indexOf(f) + 1; viewMed(); toast('Figura criada.', 'Tirar foto', () => takePhoto(p => { f.photos.push(p.id); save(); askTag(p).then(() => { if (p.tag === 'placa') f.info.push({ k: 'sign', dir: 'R', t: '?', c: 'w' }); else if (p.tag === 'sinal') f.info.push({ k: 'sym', s: 'lim', t: '?' }); else if (p.tag) f.syms.push({ s: p.tag, x: 142, y: 50, k: .95, t: SYM[p.tag][2] }); save(); }); }), 9000); },
+  mnew: () => { const l = SRC.last, q = l && passes(S.points, l, 40)[0]; const U = used(), a = U[M.i - 1], d = q ? q.d : (a.d + (U[M.i] || a).d) / 2, hid = l && S.figs.filter(x => !x.on && x.kind !== 'mark' && hav(x, l) < 30).sort((x, y) => hav(x, l) - hav(y, l))[0], f = hid || mk('mark', d, 0, []); f.on = f.edited = true; if (!hid) f.auto = false; if (l) f.m = Math.round(M.o.v * M.k / 10) * 10; if (!hid) S.figs.push(f); S.figs.sort((x, y) => x.d - y.d); place(S.figs, S.points); save(); M.i = used().indexOf(f) + 1; viewMed(); toast(hid ? 'Cruzamento acrescentado, com a distância.' : 'Figura criada.', 'Tirar foto', () => takePhoto(p => { f.photos.push(p.id); save(); askTag(p).then(() => { tagInto(f, p); save(); if (V === 'med') viewMed(); }); }), 9000); },
   mre: async () => { const l = SRC.last; if (!l || l.acc > 25) return toast('O sinal está fraco. Espera um momento.'); const op = restartOptions(M.log, l, Math.max(18, Math.min(30, l.acc * 2))); if (!op.length) return toast('Não estás num ponto por onde já tenhas passado. Não mudei nada.'); let o = op[0]; if (op.length > 1) { const r = await dialog('Já passaste aqui mais do que uma vez', '<p>A que distância queres voltar?</p>', [...op.map(q => [`${km(q.d * M.k)} km`, 'p']), ['Cancelar']]); if (r.i >= op.length) return; o = op[r.i]; } const old = { v: M.o.v, log: M.log }; M.log = M.log.slice(0, o.i); M.o = { v: o.d, p: null }; toast(`Voltaste ao km ${km(o.d * M.k)}.`, 'Desfazer', () => { M.o = { v: old.v, p: null }; M.log = old.log; viewMed(); }, 12000); viewMed(); }
 };
 function addAt(d) { const f = mk('mark', d, 0, []); f.on = f.edited = true; f.auto = false; S.figs.push(f); S.figs.sort((a, b) => a.d - b.d); place(S.figs, S.points); save(); figId = f.id; go('fig'); }
@@ -812,8 +960,9 @@ document.addEventListener('input', e => {
   if (!f || t.closest('.dlg')) return;
   if (t.id === 'em') { const x = num(t.value); f.m = x == null ? null : Math.round(x * 100) * 10; const w = x == null ? '' : checkM(f, f.m); $('#emw').innerHTML = w ? `<div class="warn">${esc(w)} Confirma se está certo.</div>` : ''; return save(); }
   if (t.id === 'ev') f.speed = t.value.trim() || null; else if (t.id === 'et') f.text = t.value; else if (t.id === 'eh') { f.head = t.value; f.headEdited = true; }
-  else if (t.id === 'ex') { f.exit = +t.value; $('#exv').textContent = f.exit + '°'; } else if (d.road) f.roads[d.road].a = +t.value; else if (d.dirt) { f.roads[d.dirt].dirt = t.checked; f.roads[d.dirt].sure = true; }
+  else if (t.id === 'shp') f.sch = !t.checked; else if (t.id === 'ex') { f.exit = +t.value; $('#exv').textContent = f.exit + '°'; if (f.px) { f.sch = true; $('#shp').checked = false; } } else if (d.road) { f.roads[d.road].a = +t.value; delete f.roads[d.road].p; } else if (d.dirt) { f.roads[d.dirt].dirt = t.checked; f.roads[d.dirt].sure = true; }
   else if (d.st) f.syms[d.st].t = t.value; else if (d.it) f.info[d.it].t = t.value;
+  else if (t.id === 'ed') f.detour = +t.value;
   else if (t.id === 'ea') { f.banner = t.value; f.text = t.value ? `${t.value === 'i' ? 'INÍCIO' : 'FIM'} DO\nKM DE AFERIÇÃO` : ''; }
   else if (d.k) { if (d.k === 'round') f.kind = t.checked ? 'round' : 'cross'; else f[d.k] = t.checked; if (d.k === 'noArrow') lists(); } else return;
   f.edited = true; save(); paintFig();
